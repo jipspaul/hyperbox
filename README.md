@@ -219,7 +219,7 @@ Press <kbd>?</kbd> in the app to see every shortcut.
 
 Anonymous usage data shows which features people use and what breaks. Never your mail.
 
-**Turn it off:** Settings › General › Send anonymous usage data. With `DO_NOT_TRACK=1` or `HYPERBOX_NO_ANALYTICS=1`, Hyperbox sends nothing at all. Debug builds and `--demo` send nothing.
+**Turn it off:** Settings › General › Send anonymous usage data. With `DO_NOT_TRACK=1` or `HYPERBOX_NO_ANALYTICS=1`, Hyperbox sends nothing at all. Set `HYPERBOX_NO_ANALYTICS=1` when building to make this permanent. Debug builds and `--demo` send nothing.
 
 **It sends:**
 - the app version, the system (OS, version, architecture, desktop, screen scale, GPU maker);

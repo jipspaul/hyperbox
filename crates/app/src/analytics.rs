@@ -186,12 +186,13 @@ pub fn used(feature: Feature, via: Via) {
     });
 }
 
-/// The person's environment says no: `HYPERBOX_NO_ANALYTICS=1`, or the common
-/// `DO_NOT_TRACK=1`. The app then sends nothing at all, not even `app.settings.usage_data.disabled`.
+/// Build-time or runtime `HYPERBOX_NO_ANALYTICS=1`, or runtime `DO_NOT_TRACK=1`, blocks all
+/// events. The app then sends nothing, not even `app.settings.usage_data.disabled`.
 fn blocked() -> bool {
-    ["HYPERBOX_NO_ANALYTICS", "DO_NOT_TRACK"]
-        .iter()
-        .any(|name| std::env::var_os(name).is_some_and(|v| v == "1"))
+    option_env!("HYPERBOX_NO_ANALYTICS") == Some("1")
+        || ["HYPERBOX_NO_ANALYTICS", "DO_NOT_TRACK"]
+            .iter()
+            .any(|name| std::env::var_os(name).is_some_and(|v| v == "1"))
 }
 
 /// The clean end of a run: `app.quit`, then what waits goes out (for at most 2 s; the rest waits
