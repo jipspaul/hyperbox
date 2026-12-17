@@ -503,7 +503,8 @@ AppFrame {
     readonly property Item readerArea: compact && page === 1 ? list : compact && page === 0 ? navColumn
         : addedPane.visible ? addedPane : summaryPane.visible ? summaryPane : pane
     // The reader's place shows: always beside the list, or as the compact reader page.
-    readonly property bool readerSlot: !readerClosed && (!compact || page === 2)
+    readonly property bool searchWithoutThread: inbox.searching && currentThread < 0 && !showSummary
+    readonly property bool readerSlot: !readerClosed && (!compact || page === 2) && !searchWithoutThread
     readonly property bool addedWanted: showAdded || showPick || showWaiting
     ActionBar {
         id: actionBar
@@ -1698,7 +1699,7 @@ AppFrame {
         // Medium under 1024 px: it may go to list-width-tight.
         visible: !root.readerMaximized && (!root.compact || root.page === 1)
         Layout.minimumWidth: root.compact ? 0 : root.tight ? Theme.listWidthTight : Theme.listWidthMin
-        Layout.maximumWidth: root.compact || root.readerClosed ? Number.POSITIVE_INFINITY : list.chosenWidth
+        Layout.maximumWidth: root.compact || root.readerClosed || root.searchWithoutThread ? Number.POSITIVE_INFINITY : list.chosenWidth
         back: root.compact ? qsTr("Mailboxes") : ""
         onBackClicked: navigation.back()
         onThreadOpened: (index, previousIndex) => {
