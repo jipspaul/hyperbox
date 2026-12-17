@@ -62,6 +62,13 @@ T.Control {
     property bool refreshAvailable: false
     property bool refreshing: false
     signal refreshClicked()
+    property bool selectionAvailable: false
+    property bool unreadSelectionAvailable: false
+    property int selectionCount: 0
+    readonly property alias selectionMenu: selectionMenu
+    signal selectAllRequested()
+    signal selectUnreadRequested()
+    signal clearSelectionRequested()
     property var replyDraftThreads: ({})
     // Your replies on their way, by thread: { status: countdown | sending | queued | notSent,
     // seconds, live } (ThreadRow). A row's send status comes before its draft line.
@@ -212,6 +219,33 @@ T.Control {
     Accessible.role: Accessible.Pane
     Accessible.name: title
 
+    Menu {
+        id: selectionMenu
+        MenuText { text: qsTr("Threads in this list") }
+        MenuItem {
+            objectName: "selectAllInList"
+            text: qsTr("Select all in this list")
+            icon.name: "check"
+            enabled: rows.count > 0
+            onTriggered: root.selectAllRequested()
+        }
+        MenuItem {
+            objectName: "selectUnreadInList"
+            text: qsTr("Select unread in this list")
+            icon.name: "mark-unread"
+            enabled: rows.count > 0 && root.unreadSelectionAvailable
+            onTriggered: root.selectUnreadRequested()
+        }
+        MenuSeparator {}
+        MenuItem {
+            objectName: "clearListSelection"
+            text: qsTr("Clear selection")
+            icon.name: "x"
+            enabled: root.selectionCount > 0
+            onTriggered: root.clearSelectionRequested()
+        }
+    }
+
     background: Rectangle {
         color: root.ground
         radius: root.island ? Theme.radiusMd : 0
@@ -322,6 +356,19 @@ T.Control {
                         icon.name: "refresh"
                         text: root.refreshing ? qsTr("Syncing…") : qsTr("Check for new mail")
                         onClicked: root.refreshClicked()
+                    }
+                    IconButton {
+                        id: selectionButton
+                        objectName: "listSelectionButton"
+                        visible: root.selectionAvailable
+                        size: "sm"
+                        icon.name: "check"
+                        text: qsTr("Select threads")
+                        active: selectionMenu.visible
+                        onClicked: {
+                            if (visualFocus) selectionMenu.popupFromKeyboard(selectionButton)
+                            else selectionMenu.popup(selectionButton, 0, height + Theme.space1)
+                        }
                     }
                     // .hb-listpane__viewbtn: margin -4px -6px -4px 0.
                     IconButton {

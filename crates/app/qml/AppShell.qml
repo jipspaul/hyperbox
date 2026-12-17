@@ -1552,7 +1552,7 @@ AppFrame {
     readonly property bool paletteOpen: commandCenter?.opened ?? false
     readonly property var commandSources: commands.sources
     readonly property bool paletteKeys: commands.paletteKeys
-    readonly property bool globalMenusOpen: moreMenu.visible || sidebar.folderMenuOpen || sidebarOver.folderMenuOpen || paletteOpen || commands.opened
+    readonly property bool globalMenusOpen: moreMenu.visible || sidebar.folderMenuOpen || sidebarOver.folderMenuOpen || paletteOpen || commands.opened || list.selectionMenu.visible
     function openGlobalMore(button, workspacePage) {
         moreMenu.workspacePage = workspacePage
         moreMenu.opener = button
@@ -1684,6 +1684,12 @@ AppFrame {
             target: list.listView
             function onCurrentIndexChanged() { root.readerClosed = false }
         }
+        selectionAvailable: !root.draftsView && !root.outboxView
+        unreadSelectionAvailable: inbox.unreadCount > 0
+        selectionCount: inbox.checkedCount
+        onSelectAllRequested: inbox.checkAll()
+        onSelectUnreadRequested: inbox.checkUnread()
+        onClearSelectionRequested: inbox.clearChecked()
         enabled: root.mailContentActive
         markAccounts: !listOptions.oneAccount && listOptions.group !== "account"
         accountMarks: {
