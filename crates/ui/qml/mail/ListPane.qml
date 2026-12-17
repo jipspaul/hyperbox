@@ -57,6 +57,9 @@ T.Control {
     readonly property color ground: island ? Theme.island : Theme.surface
     property string backIcon: "chevron-left"
     signal backClicked()
+    property bool refreshAvailable: false
+    property bool refreshing: false
+    signal refreshClicked()
     property var replyDraftThreads: ({})
     // Your replies on their way, by thread: { status: countdown | sending | queued | notSent,
     // seconds, live } (ThreadRow). A row's send status comes before its draft line.
@@ -309,6 +312,15 @@ T.Control {
                         text: shown
                     }
                     Item { Layout.fillWidth: true }
+                    IconButton {
+                        objectName: "refreshMailButton"
+                        visible: root.refreshAvailable
+                        enabled: !root.refreshing
+                        size: "sm"
+                        icon.name: "refresh"
+                        text: root.refreshing ? qsTr("Syncing…") : qsTr("Check for new mail")
+                        onClicked: root.refreshClicked()
+                    }
                     // .hb-listpane__viewbtn: margin -4px -6px -4px 0.
                     IconButton {
                         id: viewButton

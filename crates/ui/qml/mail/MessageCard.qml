@@ -693,6 +693,17 @@ T.Control {
         implicitWidth: header.implicitWidth + 2 * root.inset
         clip: true
 
+        MouseArea {
+            objectName: "messageHeaderToggle"
+            anchors.fill: header
+            z: -1
+            enabled: !root.collapsed
+            onClicked: {
+                disclosure.forceActiveFocus(Qt.MouseFocusReason)
+                root.collapseClicked()
+            }
+        }
+
         RowLayout {
             id: header
             anchors {

@@ -127,6 +127,13 @@ Item {
             { what: "reduced motion closes", until: () => card.collapsed, then: () => {
                 test.check(card.height === test.compactHeight, "reduced motion closes at the final height by the next frame")
                 test.checkHeader()
+                test.toggle()
+            }},
+            { what: "header closes an open message", until: () => !card.collapsed && card.height === test.openHeight, then: () => {
+                const header = test.find(card, c => c.objectName === "messageHeaderToggle")
+                test.check(header !== null, "header has a close target")
+                if (header) events.mouseClick(header, 2, header.height / 2, Qt.LeftButton, Qt.NoModifier, -1)
+                test.check(card.collapsed, "clicking the open header collapses the message")
             }}
         ]
     }
