@@ -81,6 +81,8 @@ enum Command {
     RecordWith(Box<dyn FnOnce() -> Event + Send>),
     Count(Count),
     Settings(Settings),
+    /// The day's facts changed: `app.active` goes again at the next tick.
+    ActiveAgain(ActiveTrigger),
     Switch(bool, Where),
     Quit(mpsc::Sender<()>),
 }
@@ -147,6 +149,14 @@ impl Analytics {
         }
     }
 
+    /// The facts of `app.active` changed (an account came or went, a first sync ended): it goes
+    /// again at the next tick, once for several changes in the same minute.
+    pub fn refresh_active(&self, trigger: ActiveTrigger) {
+        if self.enabled() {
+            let _ = self.tx.send(Command::ActiveAgain(trigger));
+        }
+    }
+
     /// The switch. Off sends `app.settings.usage_data.disabled`, then forgets the install ID, the counts and
     /// the queue; on makes a new ID.
     pub fn set_enabled(&self, on: bool, place: Where) {
@@ -188,6 +198,12 @@ pub fn record(event: Event) {
 pub fn count(count: Count) {
     if let Some(a) = GLOBAL.get() {
         a.count(count);
+    }
+}
+
+pub fn refresh_active(trigger: ActiveTrigger) {
+    if let Some(a) = GLOBAL.get() {
+        a.refresh_active(trigger);
     }
 }
 
@@ -235,6 +251,8 @@ struct Service {
     active: Box<dyn Fn() -> BoxFuture<'static, Active> + Send>,
     on_tick: Box<dyn Fn() + Send>,
     state: State,
+    /// An `app.active` that waits for the next tick: the facts changed after the day's went.
+    pending_active: Option<ActiveTrigger>,
     clock: fn() -> u64,
     failures: u32,
     retry_at: Option<Instant>,
@@ -257,6 +275,7 @@ async fn run(
         transport: setup.transport,
         active: config.active,
         on_tick: config.tick,
+        pending_active: None,
         clock,
         failures: 0,
         retry_at: None,
@@ -375,13 +394,24 @@ impl Service {
                 }
                 let all = known.merged(&newer);
                 let today = self.now() / DAY_MS;
-                if self.state.settings_day != today && !all.is_empty() {
+                // A setting the app could read only after the day's snapshot (the system's
+                // answer, the first account) sends the snapshot again: many people run only one
+                // day, and it would wait for the next one.
+                let new_key = newer.0.keys().any(|s| !known.0.contains_key(s));
+                if (self.state.settings_day != today || new_key) && !all.is_empty() {
                     self.push(&Event::SettingsSnapshot(all.clone()));
                     self.state.settings_day = today;
                 }
                 self.state.settings = all.to_map();
                 self.dirty = true;
                 self.state.queue.len() >= BATCH_AT
+            }
+            Command::ActiveAgain(trigger) if self.state.enabled => {
+                // The day's first `app.active` takes the facts anyway.
+                if self.state.active_day == self.now() / DAY_MS {
+                    self.pending_active.get_or_insert(trigger);
+                }
+                false
             }
             Command::Switch(false, place) if self.state.enabled => {
                 let days = self.now().saturating_sub(self.state.id_made) / DAY_MS;
@@ -407,7 +437,8 @@ impl Service {
         }
     }
 
-    /// Each minute: the last minute's counts, and the day's `app.active`.
+    /// Each minute: the last minute's counts, the day's `app.active`, and one again when its
+    /// facts changed since.
     async fn tick(&mut self) {
         if !self.state.enabled {
             return;
@@ -417,9 +448,15 @@ impl Service {
         let before = (self.state.counts.len(), self.state.queue.len());
         self.state.roll(self.now() / MINUTE_MS, &self.run);
         self.state.expire(self.now());
-        if self.state.active_day != today {
+        let trigger = if self.state.active_day != today {
+            Some(ActiveTrigger::Day)
+        } else {
+            self.pending_active
+        };
+        self.pending_active = None;
+        if let Some(trigger) = trigger {
             let active = (self.active)().await;
-            self.push(&Event::AppActive(active));
+            self.push(&Event::AppActive(Active { trigger, ..active }));
             self.state.active_day = today;
         }
         // An idle minute writes no file.

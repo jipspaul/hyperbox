@@ -55,10 +55,17 @@ T.Popup {
     readonly property bool shownRunsCode: nested ? nested.runsCode : runsCode
     readonly property string shownPhase: !nested ? phase : nested.damaged ? "cannotRead"
         : nested.kind === "program" ? "blocked" : nested.kind === "other" ? "unsupported" : "ready"
-    // Text and attached messages, read off the GUI thread by the owner: url -> { text, cut } and
-    // url -> mail view. `textNeeded` and `mailNeeded` ask for them.
+    // Text and attached messages, read off the GUI thread by the owner: urlKey -> { text, cut } and
+    // urlKey -> mail view. `textNeeded` and `mailNeeded` ask for them.
     property var texts: ({})
     property var mails: ({})
+    // One spelling of a file URL. A url property reads "a b.pdf" and the same url from a signal
+    // "a%20b.pdf": a file whose name has a space or a non-ASCII letter never matched its result.
+    function urlKey(source) {
+        const text = String(source)
+        try { return text !== "" ? new URL(text).href : "" } catch (e) { return text }
+    }
+    readonly property string shownKey: urlKey(shownSource)
     signal textNeeded(url source)
     signal mailNeeded(url source)
     // Save in the nested level: a file that is here, with its name.
@@ -68,18 +75,18 @@ T.Popup {
     readonly property bool textKind: shownKind === "text" || shownKind === "code"
     readonly property bool needsText: shownPhase === "ready" && textKind && String(shownSource) !== ""
     readonly property bool needsMail: shownPhase === "ready" && shownKind === "mail" && String(shownSource) !== ""
-    onNeedsTextChanged: if (needsText && texts[shownSource] === undefined) textNeeded(shownSource)
+    onNeedsTextChanged: if (needsText && texts[shownKey] === undefined) textNeeded(shownSource)
     onShownSourceChanged: {
-        if (needsText && texts[shownSource] === undefined) textNeeded(shownSource)
-        if (needsMail && mails[shownSource] === undefined) mailNeeded(shownSource)
+        if (needsText && texts[shownKey] === undefined) textNeeded(shownSource)
+        if (needsMail && mails[shownKey] === undefined) mailNeeded(shownSource)
     }
-    onNeedsMailChanged: if (needsMail && mails[shownSource] === undefined) mailNeeded(shownSource)
+    onNeedsMailChanged: if (needsMail && mails[shownKey] === undefined) mailNeeded(shownSource)
     onIndexChanged: nested = null
     onClosed: nested = null
     // The shown file's content is here: a viewer can show it.
     readonly property bool contentReady: shownPhase === "ready"
-        && (!textKind || texts[shownSource] !== undefined)
-        && (shownKind !== "mail" || mails[shownSource] !== undefined)
+        && (!textKind || texts[shownKey] !== undefined)
+        && (shownKind !== "mail" || mails[shownKey] !== undefined)
     // A thousands separator only from five digits (attachments.md rule 8).
     function number(n) { return n >= 10000 ? Number(n).toLocaleString(Format.locale, "f", 0) : String(n) }
     readonly property string kindIcon: ({ image: "image", code: "code", audio: "volume", video: "play", mail: "mail", program: "shield" })[shownKind] ?? "file"
@@ -336,7 +343,7 @@ T.Popup {
                         Layout.leftMargin: root.compact ? 6 : 0
                         style: Theme.text.label
                         elide: Text.ElideRight
-                        text: root.shownName
+                        text: Format.fileName(root.shownName)
                     }
                     Label {
                         visible: !root.compact && root.meta !== ""
@@ -752,7 +759,7 @@ T.Popup {
         id: textViewer
         PreviewText {
             focus: true
-            readonly property var file: root.texts[root.shownSource] ?? ({ text: "", cut: false })
+            readonly property var file: root.texts[root.shownKey] ?? ({ text: "", cut: false })
             text: file.text
             cut: file.cut
             prose: root.shownKind === "text"
@@ -773,7 +780,7 @@ T.Popup {
         id: mailViewer
         PreviewMail {
             focus: true
-            mail: root.mails[root.shownSource] ?? null
+            mail: root.mails[root.shownKey] ?? null
             onPreviewRequested: i => {
                 const f = mail.files[i]
                 root.nested = { name: f.name, size: Format.size(f.size), kind: f.info.kind,

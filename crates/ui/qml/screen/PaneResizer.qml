@@ -20,6 +20,9 @@ T.Control {
     // The width the pane really has. Drags and steps start from it; the layout can give less than
     // `value` when the window is narrow.
     property real shownValue: value
+    // The handle's name (tooltip and screen readers) and its spoken width ("%1" is the width).
+    property string label: qsTr("Resize list")
+    property string widthText: qsTr("List width %1 pixels")
     // Draws a state without input, for the gallery and the state matrix: hover | active | focus.
     property string forceState: ""
     readonly property int step: 16
@@ -49,8 +52,8 @@ T.Control {
     hoverEnabled: true
     focusPolicy: Qt.TabFocus
     Accessible.role: Accessible.Separator
-    Accessible.name: qsTr("Resize list")
-    Accessible.description: qsTr("List width %1 pixels").arg(Math.round(shownValue))
+    Accessible.name: label
+    Accessible.description: widthText.arg(Math.round(shownValue))
 
     onHoveredChanged: if (!hovered) tipDone = false
 
@@ -136,7 +139,7 @@ T.Control {
         x: 5 + Theme.space2
         y: Math.round(anchorY - height / 2)
         visible: (root.hovered || root.visualFocus) && !root.dragging && !root.tipDone
-        text: qsTr("Resize list")
+        text: root.label
         // Keys as words, as everywhere in Hyperbox (the Geist latin subset has no arrow glyphs).
         kbd: "Left Right"
     }

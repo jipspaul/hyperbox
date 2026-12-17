@@ -40,7 +40,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use hyperbox_core::contract::calendar::{
     Change, EventAction, GuestStatus, ItemKind, ItipMethod, LocalChange, Scope,
 };
-use hyperbox_core::contract::model::AccountId;
+use hyperbox_core::contract::model::{AccountId, Draft};
 use hyperbox_core::contract::store::{ObjectCopy, Store};
 use hyperbox_core::contract::{Error, Result};
 use hyperbox_ical::itip::{self, Holder, Ignored, Method, Receipt, Received, Version};
@@ -50,6 +50,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::OutboxId;
 use crate::db::State;
+use crate::outcomes::Ending;
 use crate::queue::{Db, IMIP_MARK_DAYS, NewOutbox, Queue, insert_outbox, json, parse};
 pub(crate) use answer::{Answering, answer, own_event};
 
@@ -503,24 +504,7 @@ impl Queue {
                     "Hyperbox cannot write an answer to this invitation.".into(),
                 ));
             }
-            for earlier in earlier
-                .as_deref()
-                .map(parse::<Vec<i64>>)
-                .transpose()?
-                .unwrap_or_default()
-            {
-                // Only a REPLY that is still held: one that is sending or sent stays.
-                let held = tx
-                    .execute(
-                        "DELETE FROM outbox WHERE id = ? AND account = ? AND state = 'queued'
-                         AND send_at > ?",
-                        params![earlier, account.0, now_ms],
-                    )
-                    .db()?;
-                if held == 1 {
-                    dropped.push(OutboxId(earlier));
-                }
-            }
+            dropped = drop_held(&tx, account, earlier.as_deref(), now_ms)?;
             for mut mail in mails {
                 mail.send_at = now_ms + answering.hold_ms;
                 ids.push(insert_outbox(&tx, mail)?);
@@ -537,7 +521,7 @@ impl Queue {
             .db()?;
         }
         tx.commit().db()?;
-        Ok((ids, dropped))
+        Ok((ids, self.record_drops(dropped)))
     }
 
     /// The calendar took the account's answer to its copy `id` (`Change::Answer`): the copy
@@ -563,33 +547,61 @@ impl Queue {
             .optional()
             .db()?
             .flatten();
-        let mut dropped = Vec::new();
-        for earlier in earlier
-            .as_deref()
-            .map(parse::<Vec<i64>>)
-            .transpose()?
-            .unwrap_or_default()
-        {
-            // Only a REPLY that is still held: one that is sending or sent stays.
-            let held = tx
-                .execute(
-                    "DELETE FROM outbox WHERE id = ? AND account = ? AND state = 'queued'
-                     AND send_at > ?",
-                    params![earlier, account.0, now_ms],
-                )
-                .db()?;
-            if held == 1 {
-                dropped.push(OutboxId(earlier));
-            }
-        }
+        let dropped = drop_held(&tx, account, earlier.as_deref(), now_ms)?;
         tx.execute(
             "UPDATE invitations SET ics = ?, replies = '[]' WHERE id = ? AND account = ?",
             params![text, id, account.0],
         )
         .db()?;
         tx.commit().db()?;
-        Ok(dropped)
+        Ok(self.record_drops(dropped))
     }
+
+    /// Records the dropped REPLY mails as undone, once their drop is committed.
+    fn record_drops(&mut self, dropped: Vec<Ending>) -> Vec<OutboxId> {
+        (dropped.into_iter())
+            .map(|ending| {
+                let id = ending.id;
+                self.outcomes.undone(ending);
+                id
+            })
+            .collect()
+    }
+}
+
+/// Drops the REPLY mails `earlier` (a JSON list of Outbox ids) that are still held: one that is
+/// sending or sent stays.
+fn drop_held(
+    tx: &Transaction<'_>,
+    account: AccountId,
+    earlier: Option<&str>,
+    now_ms: i64,
+) -> Result<Vec<Ending>> {
+    let mut dropped = Vec::new();
+    for earlier in earlier
+        .map(parse::<Vec<i64>>)
+        .transpose()?
+        .unwrap_or_default()
+    {
+        let held: Option<(String, String)> = tx
+            .query_row(
+                "DELETE FROM outbox WHERE id = ? AND account = ? AND state = 'queued'
+                 AND send_at > ? RETURNING message_id, draft",
+                params![earlier, account.0, now_ms],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .db()?;
+        if let Some((message_id, draft)) = held {
+            dropped.push(Ending {
+                id: OutboxId(earlier),
+                account,
+                message_id,
+                replied_message_id: parse::<Draft>(&draft)?.in_reply_to,
+            });
+        }
+    }
+    Ok(dropped)
 }
 
 /// One stored copy, for the answer.

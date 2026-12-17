@@ -8,7 +8,9 @@ import "support"
 // notch moves one step (Qt's own Flickable moved 72 px with a long kinetic tail); notches add
 // up; a touchpad moves 2.5 px per finger pixel (GTK 4) and glides on after a fast lift, not after
 // fingers that stopped; a new swipe during a glide adds to its speed; a
-// press stops a glide; the scroll bar shows while the view scrolls; back to the start eases in
+// press stops a glide; the scroll bar shows while the view scrolls; past an end, a view with
+// overscroll stretches only on an elastic platform (macOS), by AppKit's numbers, never for a mouse,
+// springs back after the lift and bounces where a glide runs into it; back to the start eases in
 // from at most one view height away.
 Item {
     id: root
@@ -31,9 +33,35 @@ Item {
         T.ScrollBar.vertical: ScrollBar { id: bar; scrolling: scroller.scrolling }
     }
 
+    // The same list with overscroll, as ListPane and ReaderPane set it, as on macOS. Not visible:
+    // it takes no real wheel event; the steps hand it fingers.
+    Flickable {
+        id: elastic
+        anchors.fill: parent
+        visible: false
+        contentHeight: 20000
+        WheelScroller { id: elasticScroller; flickable: elastic; overscroll: true; elastic: true }
+    }
+    // With overscroll, on Linux (the platform's default).
+    Flickable {
+        id: firm
+        anchors.fill: parent
+        visible: false
+        contentHeight: 20000
+        WheelScroller { id: firmScroller; flickable: firm; overscroll: true }
+    }
+    // The stretch on screen, and the largest since `peak` was reset.
+    function stretched() { return elastic.contentItem.transform[0].y }
+    property real peak: 0
+    Connections {
+        id: peakWatch
+        target: null // the stretch's transform, set in a step: a binding cannot track `transform`
+        function onYChanged() { root.peak = Math.max(root.peak, root.stretched()) }
+    }
+
     // A touchpad event as Wayland sends it.
-    function finger(dy, phase) {
-        scroller.handle({ angleDelta: Qt.point(0, dy), pixelDelta: Qt.point(0, dy), phase: phase,
+    function finger(dy, phase, to = scroller) {
+        to.handle({ angleDelta: Qt.point(0, dy), pixelDelta: Qt.point(0, dy), phase: phase,
                           modifiers: Qt.NoModifier, accepted: true }, true)
     }
 
@@ -86,6 +114,42 @@ Item {
                 finger(0, Qt.ScrollBegin)
                 finger(60, Qt.ScrollUpdate)
                 check(view.contentY === 0, `the view stops at its top, got ${view.contentY}`)
+            } },
+            { what: "a pull past the top on Linux", then: () => {
+                finger(0, Qt.ScrollEnd)
+                check(Qt.platform.os === "osx" || !firmScroller.elastic, "Linux stops at the edge")
+                for (let i = 0; i < 10; i++) finger(40, Qt.ScrollUpdate, firmScroller)
+                check(firm.contentY === 0 && firmScroller.stretch === 0 && firm.contentItem.transform.length === 1
+                      && firm.contentItem.transform[0].y === 0, "a view that is not elastic does not stretch")
+                finger(0, Qt.ScrollEnd, firmScroller)
+            } },
+            { what: "a mouse past the top of an elastic view", then: () => {
+                for (let i = 0; i < 3; i++)
+                    elasticScroller.handle({ angleDelta: Qt.point(0, 120), pixelDelta: Qt.point(0, 40),
+                                             phase: Qt.NoScrollPhase, modifiers: Qt.NoModifier, accepted: true }, false)
+                check(root.stretched() === 0 && elastic.contentY === 0, `a mouse never stretches, got ${root.stretched()}`)
+            } },
+            { what: "a long pull past the top of an elastic view", then: () => {
+                for (let i = 0; i < 10; i++) finger(40, Qt.ScrollUpdate, elasticScroller)
+                const y = root.stretched()
+                check(elastic.contentY === 0, `the elastic view stays at its top, got ${elastic.contentY}`)
+                check(Math.abs(y - 20) < 0.01, `400 px of fingers stretch it 20 px, as AppKit, got ${y}`)
+                finger(0, Qt.ScrollEnd, elasticScroller)
+            } },
+            { what: "the rebound", then: () => {
+                check(root.stretched() < 20, `it springs back after the lift, got ${root.stretched()}`)
+            } },
+            { what: "a fast swipe up that glides into the top", until: () => root.stretched() === 0, then: () => {
+                elastic.contentY = 100
+                peakWatch.target = elastic.contentItem.transform[0]
+                root.peak = 0
+                finger(0, Qt.ScrollBegin, elasticScroller)
+                for (let i = 0; i < 3; i++) finger(15, Qt.ScrollUpdate, elasticScroller)
+                finger(0, Qt.ScrollEnd, elasticScroller)
+            } },
+            { what: "the bounce at the top", until: () => root.peak > 0 && root.stretched() === 0, then: () => {
+                check(elastic.contentY === 0, `the glide ends at the top, got ${elastic.contentY}`)
+                check(root.peak > 1, `the content bounces past the top, peak ${root.peak}`)
             } },
             { what: "back to the start from far down", then: () => {
                 view.contentY = 15000

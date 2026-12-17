@@ -1,8 +1,8 @@
 # Install
 
-Hyperbox runs on Linux (x86_64; aarch64 later) and on macOS (Apple silicon, macOS 15 and later; Intel Macs later). Each release is on the [releases page](https://github.com/daedlock/hyperbox/releases), with a `SHA256SUMS` file. The channels are in [ADR 0017](adr/0017-distribution-and-updates.md).
+Hyperbox runs on Linux (x86_64; aarch64 later), on macOS (Apple silicon, macOS 15 and later; Intel Macs later) and on Windows (x64, Windows 10 version 1903 and later). Each release is on the [releases page](https://github.com/daedlock/hyperbox/releases), with a `SHA256SUMS` file. The channels are in [ADR 0017](adr/0017-distribution-and-updates.md).
 
-## One line (all systems)
+## One line (Linux and macOS)
 
 ```sh
 curl -fsSL https://hyperbox.email/install.sh | sh
@@ -54,6 +54,8 @@ The other ways:
 | --- | --- |
 | Arch Linux and Arch-based (Manjaro, EndeavourOS, CachyOS) | AUR: `hyperbox-bin` |
 | Ubuntu 22.04 and later, Debian 12 and later, Fedora, openSUSE, others | AppImage, by hand |
+| macOS 15 and later, Apple silicon | DMG (see **macOS**) |
+| Windows 10 (1903) and later, x64 | Installer (see **Windows**) |
 
 ## Arch Linux (AUR)
 
@@ -106,9 +108,23 @@ Updates: the app looks for a new version at start and every 6 hours, downloads i
 
 To remove Hyperbox by hand: move `Hyperbox.app` to the Bin. Your mail and settings stay in `~/.hyperbox`; the secrets stay in the keychain.
 
+## Windows
+
+Hyperbox for Windows is an installer, `Hyperbox-X.Y.Z-windows-x86_64-Setup.exe`, on the [releases page](https://github.com/daedlock/hyperbox/releases). It brings its own Qt, and the Microsoft C++ runtime when the PC does not have it. It needs Windows 10 (version 1903) or later on an x64 PC.
+
+The installer puts Hyperbox in your user's folder (no administrator) and adds it to the Start menu and the desktop. The one-line installer above is for Linux and macOS only.
+
+The first start: the releases do not have a code signing certificate from a known publisher yet ([ADR 0028](adr/0028-windows-platform-layer.md)), so SmartScreen can say "Windows protected your PC". Click More info, then Run anyway. This happens once: the app's own updates need no second allow.
+
+What works as on Linux: the account secrets go in the Credential Manager (Control Panel › Credential Manager › Windows Credentials, under `email.hyperbox.Hyperbox`); notifications are Windows notifications (their settings are in Settings › System › Notifications › Hyperbox); the icon in the notification area shows the inbox state, and the taskbar button shows the new-mail count; closing the window keeps Hyperbox running in the notification area; "Open at login" in Settings › Notifications adds Hyperbox to the startup apps; a `mailto:` link starts a new message when Hyperbox is the default mail app (Settings › Apps › Default apps › Hyperbox, or the button in Hyperbox's Settings). The app follows the Windows light or dark mode and the accent colour.
+
+Updates: the app looks for a new version at start and every 6 hours, downloads it in the background, and installs it when Hyperbox quits ([ADR 0017](adr/0017-distribution-and-updates.md)).
+
+To remove Hyperbox: Settings › Apps › Installed apps › Hyperbox › Uninstall. Your mail and settings stay in your user folder's `.hyperbox`; the secrets stay in the Credential Manager.
+
 ## Keyring (Linux)
 
-Hyperbox keeps account passwords and sign-in tokens in the Secret Service keyring (on macOS: the login keychain, with nothing to set up). GNOME and KDE Plasma start one. On a tiling window manager (Sway, Hyprland, i3, niri) or another desktop without one, install and start a keyring before you add an account:
+Hyperbox keeps account passwords and sign-in tokens in the Secret Service keyring (on macOS: the login keychain; on Windows: the Credential Manager; both with nothing to set up). GNOME and KDE Plasma start one. On a tiling window manager (Sway, Hyprland, i3, niri) or another desktop without one, install and start a keyring before you add an account:
 
 - `gnome-keyring`: start it with your session, for example `exec gnome-keyring-daemon --start --components=secrets` in your compositor's config, or through PAM (see your distribution's wiki);
 - or KeePassXC with "Secret Service integration" on.

@@ -32,6 +32,7 @@ Item {
     AddAccount {
         id: flow
         anchors.fill: parent
+        googleSignIn: true
         onClosed: test.closedCount += 1
         onAdded: name => test.addedName = name
     }

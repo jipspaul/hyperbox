@@ -25,21 +25,21 @@ fn main() {
         // Weston, for what the offscreen platform cannot show (a real GPU, the desktop's scale).
         let platform =
             std::env::var("HYPERBOX_CAPTURE_PLATFORM").unwrap_or_else(|_| "offscreen".into());
-        std::env::set_var("QT_QPA_PLATFORM", platform);
-        std::env::set_var("QT_QUICK_BACKEND", "rhi");
+        hyperbox::platform::set_qt_env("QT_QPA_PLATFORM", platform);
+        hyperbox::platform::set_qt_env("QT_QUICK_BACKEND", "rhi");
         if let Some(backend) = hyperbox::platform::current().capture_rhi_backend() {
-            std::env::set_var("QSG_RHI_BACKEND", backend);
+            hyperbox::platform::set_qt_env("QSG_RHI_BACKEND", backend);
         }
-        std::env::set_var("QT_FORCE_STDERR_LOGGING", "1");
+        hyperbox::platform::set_qt_env("QT_FORCE_STDERR_LOGGING", "1");
         // `HYPERBOX_CAPTURE_SCALE=1.6` runs at a desktop scale: sizes in device px (a web view's
         // texture) differ from the logical ones only then.
         let scale = std::env::var("HYPERBOX_CAPTURE_SCALE").unwrap_or_else(|_| "1".into());
-        std::env::set_var("QT_SCALE_FACTOR", scale);
+        hyperbox::platform::set_qt_env("QT_SCALE_FACTOR", scale);
         // Times the same on every machine (capture.qml also sets the date format's locale);
         // `HYPERBOX_CAPTURE_TZ` names another zone (the Booking app artboards are in Berlin).
         let zone = std::env::var("HYPERBOX_CAPTURE_TZ").unwrap_or_else(|_| "UTC".into());
-        std::env::set_var("TZ", zone);
-        std::env::set_var("QT_ENABLE_HIGHDPI_SCALING", "0");
+        hyperbox::platform::set_qt_env("TZ", zone);
+        hyperbox::platform::set_qt_env("QT_ENABLE_HIGHDPI_SCALING", "0");
         std::env::remove_var("QT_QPA_PLATFORMTHEME");
         // Settings the captured QML writes go to a throwaway home, never the real profile, and
         // the desktop's own settings (kdeglobals) are not read.

@@ -41,6 +41,9 @@ T.Control {
     // The file is shown only, with no actions, menu, keys or drag: the Outbox, whose files are
     // not on this computer to open or save. At rest it looks the same.
     property bool inert: false
+    // Why a tile that is shown only does nothing, as its tooltip: your own message on its way,
+    // whose files open once its copy is on the server.
+    property string note
     // Draws a state without input, for the gallery and the state matrix: hover | focus.
     property string forceState: ""
 
@@ -49,7 +52,7 @@ T.Control {
     readonly property string unavailable: offline ? qsTr("Connect to the internet to download this file.")
         : phase === "gone" ? qsTr("This file is no longer on the server.") : ""
     readonly property bool canPreview: (!runsCode || textPreview) && unavailable === ""
-    readonly property bool showHover: hovered || forceState === "hover"
+    readonly property bool showHover: (hovered && !inert) || forceState === "hover"
     readonly property bool focusWithin: activeFocus || previewButton.activeFocus || saveButton.activeFocus
         || moreButton.activeFocus || forceState === "focus"
     readonly property bool thumbnailShown: thumbnail.status === Loader.Ready && thumbnail.item.ready
@@ -82,12 +85,15 @@ T.Control {
     implicitWidth: Math.max(168, Math.min(320, Math.ceil(foot.implicitWidth + 20)))
     implicitHeight: thumbArea.height + 36
     padding: 0
-    hoverEnabled: !inert
+    hoverEnabled: !inert || note !== ""
     focusPolicy: inert ? Qt.NoFocus : Qt.StrongFocus
     opacity: dragging || draggingOut ? 0.6 : 1 // .hb-tile--dragging
     Accessible.role: Accessible.Grouping
     Accessible.name: name + ", " + size + (offline ? ", " + qsTr("not on this computer") : "")
-    Accessible.description: unavailable !== "" ? unavailable
+    Accessible.description: why
+    // What the tooltip and a screen reader say of a tile that cannot act now.
+    readonly property string why: inert && note !== "" ? note
+        : unavailable !== "" ? unavailable
         : runsCode ? qsTr("Hyperbox does not open files that can run programs.") : ""
 
     Keys.onPressed: event => {
@@ -141,8 +147,7 @@ T.Control {
 
     Tooltip {
         visible: text !== "" && root.hovered && !root.previewButton.hovered && !root.saveButton.hovered && !root.moreButton.hovered
-        text: root.unavailable !== "" ? root.unavailable
-            : root.runsCode ? qsTr("Hyperbox does not open files that can run programs.") : ""
+        text: root.why
     }
     readonly property alias previewButton: previewButton
     readonly property alias saveButton: saveButton
@@ -352,7 +357,7 @@ T.Control {
                 Layout.fillWidth: true
                 style: Theme.text.row
                 elide: Text.ElideMiddle
-                text: root.name
+                text: Format.fileName(root.name)
             }
             Label {
                 visible: root.phase !== "failed"

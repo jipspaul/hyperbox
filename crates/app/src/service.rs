@@ -53,7 +53,7 @@ mod opening;
 mod private;
 mod senders;
 mod sign_in;
-mod staged;
+pub mod staged;
 pub use gmail::{BROWSER_TEXT, WAITING_TEXT};
 #[cfg(test)]
 pub(crate) use gmail::{gmail_api_account, google_account};
@@ -320,11 +320,14 @@ impl Service {
         let queue =
             std::env::temp_dir().join(format!("hyperbox-demo-{}.queue", std::process::id()));
         let engine = Engine::open(Box::new(store), queue, DEFAULT_UNDO_WINDOW).await?;
+        // The demo's mail and its clock (`Format.now`) are at DEMO_NOW: what the person sends
+        // there is dated then too, or it would show a month from now.
+        engine.date_mail_at(DEMO_NOW);
         let mut accounts = HashMap::new();
         for account in demo_accounts() {
             let account = match stage {
-                Some(staged::Stage::Fix(fix)) if fix.tone() == account.tone => fix.account(account),
-                _ => account,
+                Some(stage) => stage.account(account),
+                None => account,
             };
             let tone = account.tone;
             let id = engine.add_account(account.clone()).await?;

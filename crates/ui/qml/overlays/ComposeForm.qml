@@ -118,6 +118,27 @@ T.Control {
     readonly property alias noticeBanner: noticeBanner
     // The text is written elsewhere: it shows, muted, and takes no typing.
     property bool bodyLocked: false
+    // Send was pressed and the app has not taken the message yet: no input reaches the form, and
+    // its look stays as it was (unlike bodyLocked), so what folds away is what was sent. Keys go to
+    // a sink that drops them, as the editor would; the focus comes back when it ends.
+    property bool inert: false
+    // The item that had the focus when the form went inert.
+    property Item heldFocus: null
+    readonly property bool focusHeld: heldFocus !== null && inertKeys.activeFocus
+    onInertChanged: {
+        if (inert) {
+            for (let item = Window.activeFocusItem; item; item = item.parent) {
+                if (item !== control) continue
+                heldFocus = Window.activeFocusItem
+                inertKeys.forceActiveFocus()
+                return
+            }
+        } else if (heldFocus) {
+            const back = heldFocus
+            heldFocus = null
+            if (inertKeys.activeFocus) back.forceActiveFocus()
+        }
+    }
     // Why Send waits, as its tooltip; Send is disabled while it is set.
     property string sendReason
     // Puts plain `text` at the body's caret; links stay links.
@@ -137,14 +158,16 @@ T.Control {
     signal suggestionAccepted(int index, string field)
     signal attachmentRemoved(int index)
 
-    // Send, Send later (`at`: the time) and Send and archive check the recipients first.
+    // Send, Send later (`at`: the time) and Send and archive check the recipients first. True when
+    // the send goes.
     function send(at, archive) {
-        if (!canSend || sendReason !== "") return
+        if (!canSend || sendReason !== "" || inert) return false
         fields.commitPending()
-        if (fields.selectInvalid()) return
+        if (fields.selectInvalid()) return false
         if (at) sendLaterChosen(at)
         else if (archive) sendAndArchiveClicked()
         else sendClicked()
+        return true
     }
     function openSendMenu() { sendButton.openMenu(true) }
     readonly property alias sendButton: sendButton
@@ -203,11 +226,29 @@ T.Control {
                 if (control.canPopOut)
                     control.popOutClicked()
             } else if (event.modifiers & Qt.AltModifier) {
-                if (control.canSendAndArchive)
-                    control.send(null, true)
-            } else
-                control.send()
+                if (control.canSendAndArchive && control.send(null, true))
+                    sendButton.pulse()
+            } else if (control.send()) {
+                sendButton.pulse()
+            }
         }
+    }
+
+    // While inert: typing goes nowhere (a letter is no shortcut, as in the editor), and a press
+    // reaches no control.
+    Item {
+        id: inertKeys
+        Keys.onShortcutOverride: event => event.accepted = event.key === Qt.Key_Escape
+            || event.text.length > 0 && event.text >= " " && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
+        Keys.onPressed: event => event.accepted = true
+    }
+    MouseArea {
+        objectName: "inertCover"
+        anchors.fill: parent
+        z: 1
+        enabled: control.inert
+        visible: enabled
+        acceptedButtons: Qt.AllButtons
     }
 
     background: Surface {
@@ -325,6 +366,7 @@ T.Control {
                 selectionColor: Theme.accentSoft
                 selectedTextColor: Theme.accentOnSoft
                 renderType: Text.NativeRendering
+                cursorVisible: activeFocus || control.focusHeld && control.heldFocus === subjectInput
                 cursorDelegate: ComposeCaret {
                     input: subjectInput
                     height: 18
@@ -394,7 +436,7 @@ T.Control {
                     font.pixelSize: Theme.text.body.font.pixelSize
                     font.weight: Theme.text.body.font.weight
                     readOnly: control.bodyLocked
-                    cursorVisible: activeFocus && !control.bodyLocked
+                    cursorVisible: (activeFocus || control.focusHeld && control.heldFocus === bodyEdit) && !control.bodyLocked
                     color: control.bodyLocked ? Theme.fgMuted : Theme.fg
                     selectionColor: Theme.accentSoft
                     selectedTextColor: Theme.accentOnSoft
@@ -448,7 +490,7 @@ T.Control {
                 ComposeDropArea {
                     id: dropTarget
                     anchors.fill: parent
-                    enabled: control.canAttach
+                    enabled: control.canAttach && !control.inert
                     editor: bodyEdit
                     onFilesDropped: urls => control.filesDropped(urls)
                     onImagesDropped: (urls, position) => control.imagesDropped(urls, position)

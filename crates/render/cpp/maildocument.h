@@ -159,6 +159,9 @@ class MailDocument : public QQuickItem {
     Q_PROPERTY(qreal fitScale READ fitScale NOTIFY fitScaleChanged)
     Q_PROPERTY(bool measured READ measured NOTIFY measuredChanged)
     Q_PROPERTY(QString loaded READ loaded NOTIFY loadedChanged)
+    // litehtml made no document of `html`: the page draws nothing, and the host shows the mail's
+    // text instead. A new `html` clears it.
+    Q_PROPERTY(bool failed READ failed NOTIFY failedChanged)
     // For tests: how many node builds the page finished in the scene graph's sync (one may take
     // several frames), and how many text runs those builds had to shape themselves (the layout
     // thread shapes them: always 0).
@@ -202,6 +205,7 @@ public:
     qreal fitScale() const { return m_fitScale; }
     bool measured() const { return m_measured; }
     QString loaded() const { return m_loaded; }
+    bool failed() const { return m_failed; }
     int syncs() const { return m_syncs; }
     int shapedInSync() const { return m_shapedInSync; }
     int layouts() const { return m_layouts; }
@@ -274,6 +278,7 @@ signals:
     void fitScaleChanged();
     void measuredChanged();
     void loadedChanged();
+    void failedChanged();
     void syncsChanged();
     void layoutsChanged();
     void hoveredLinkChanged();
@@ -324,6 +329,7 @@ private:
     };
     void layout();
     void applyLayout(const LayoutResultPtr& result);
+    void setFailed(bool failed);
     // `why` names the input that changed (the log); one layout runs per polish for all of them.
     void scheduleLayout(const char* why);
     QString documentWithOpenQuotes() const;
@@ -380,6 +386,7 @@ private:
     qreal m_pageHeight = 0;
     qreal m_fitScale = 1;
     bool m_measured = false;
+    bool m_failed = false;
     QString m_loaded;
     // Written on the render thread during the sync (the GUI thread waits), read by tests after.
     int m_syncs = 0;

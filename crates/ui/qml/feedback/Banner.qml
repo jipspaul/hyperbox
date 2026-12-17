@@ -8,6 +8,9 @@ import Hyperbox.Ui
 // The tone colors the icon only. `shown: false` fades the banner out, then collapses it; `shown: true`
 // grows it back in. `stacked` puts the action under the text, with the icon on the first line: a
 // sentence too long to share its line with the action (the browser sign-in's "Access blocked").
+// `tint`: a note inside a card (your own message that did not leave): a send-failed-tint fill with
+// no frame and no shadow, not a second card. It is an alert: screen readers hear its text once
+// when it shows, and again only when it says something new.
 T.Control {
     id: root
 
@@ -26,6 +29,22 @@ T.Control {
     // A danger banner that shows as people move between items (reader R8): a polite status
     // for screen readers, not an alert, so J and K do not repeat it.
     property bool polite: false
+    property bool tint: false
+    // Each announcement of a tint, as screen readers hear it.
+    signal announced(string text)
+    property string spoken: ""
+    function speak() {
+        if (!created || !tint || !shown || text === "" || text === spoken) return
+        spoken = text
+        Accessible.announce(text, Accessible.Assertive)
+        announced(text)
+    }
+    onShownChanged: {
+        if (shown) speak()
+        else spoken = ""
+    }
+    onTextChanged: speak()
+    onTintChanged: speak()
 
     function focusAction() { actionButton.forceActiveFocus(Qt.TabFocusReason) }
     // For tests: they click the real action.
@@ -39,14 +58,14 @@ T.Control {
     padding: 6
     leftPadding: 12
     spacing: 10
-    Accessible.role: tone === "danger" && !polite ? Accessible.AlertMessage : Accessible.StatusBar
+    Accessible.role: tint || tone === "danger" && !polite ? Accessible.AlertMessage : Accessible.StatusBar
     Accessible.name: text
 
     background: Surface {
         implicitHeight: 40
-        level: Theme.shadow.card
+        level: root.tint ? null : Theme.shadow.card
         radius: Theme.radiusLg
-        color: Theme.surfaceCard
+        color: root.tint ? Theme.sendFailedTint : Theme.surfaceCard
     }
 
     contentItem: GridLayout {
@@ -78,6 +97,40 @@ T.Control {
             wrapMode: Text.WordWrap
             text: root.text
 
+            // A tint balances its lines, as the card's note does (text-wrap: balance): each line
+            // takes the narrowest width that keeps their number, measured from the words' advances.
+            // { width, lines }, or null to wrap as wide as the label. The binding reads the font
+            // too, so a font change lays the lines out again.
+            readonly property var balanced: root.tint ? balance(width, text, metrics.font) : null
+            onBalancedChanged: Qt.callLater(label.forceLayout)
+            function balance(width, text) {
+                const sizes = text.trim().split(/\s+/).filter(w => w !== "").map(w => metrics.advanceWidth(w))
+                if (width <= 0 || sizes.length < 2) return null
+                const space = metrics.advanceWidth(" ")
+                const count = w => {
+                    let lines = 1, x = sizes[0]
+                    for (let i = 1; i < sizes.length; ++i) {
+                        if (x + space + sizes[i] <= w) {
+                            x += space + sizes[i]
+                        } else {
+                            ++lines
+                            x = sizes[i]
+                        }
+                    }
+                    return lines
+                }
+                const lines = count(width)
+                if (lines < 2) return null
+                let lo = Math.max(...sizes), hi = width
+                for (let i = 0; i < 16; ++i) {
+                    const mid = (lo + hi) / 2
+                    if (count(mid) <= lines) hi = mid
+                    else lo = mid
+                }
+                // A pixel to spare: Qt shapes a whole line, the measure each word alone.
+                return { width: Math.min(width, Math.ceil(hi) + 1), lines: lines }
+            }
+
             // text-wrap: pretty. When the last line holds only the last word, a second layout pass
             // makes the line before it 1 px shorter, so that line's last word moves down. One pass
             // per width and text.
@@ -85,6 +138,10 @@ T.Control {
             property string prettyFor
             property int shortLine: -1
             onLineLaidOut: line => {
+                if (balanced !== null) {
+                    line.width = balanced.width
+                    return
+                }
                 const key = width + "|" + text
                 if (line.number === 0 && key !== prettyFor) {
                     shortLine = -1
@@ -150,7 +207,11 @@ T.Control {
     // collapse over duration-base. At motion scale 0 the height changes at once; the fade stays.
     // A banner made with `shown: false` starts hidden, with no fade.
     property bool created: false
-    Component.onCompleted: created = true
+    Component.onCompleted: {
+        created = true
+        // Once the card or pane that holds it is in place.
+        Qt.callLater(speak)
+    }
     states: State {
         name: "hidden"
         when: !root.shown

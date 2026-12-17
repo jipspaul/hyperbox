@@ -18,9 +18,7 @@
 //! quota lane, or the IMAP connection only while sync leaves it free).
 
 use std::collections::{HashMap, HashSet};
-use std::fs::{DirBuilder, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -30,6 +28,7 @@ use hyperbox_core::contract::model::{AccountId, AttachmentInfo, MessageId};
 use hyperbox_core::contract::source::{MailSource, Priority, Progress};
 use hyperbox_core::contract::store::{CachedFile, CachedKind};
 use hyperbox_core::contract::{Error, Result};
+use hyperbox_core::private_fs;
 use tokio::sync::{Notify, watch};
 use tokio::task::AbortHandle;
 
@@ -534,10 +533,9 @@ async fn write_partial(
         .join(format!("{}-{}-{n}", message.0, safe_name(part)));
     tokio::task::spawn_blocking(move || {
         let partial = Partial(path);
-        let mut file = OpenOptions::new()
+        let mut file = private_fs::file_options()
             .write(true)
             .create_new(true)
-            .mode(0o600)
             .open(&partial.0)?;
         file.write_all(&bytes)?;
         file.sync_all()?;
@@ -764,7 +762,7 @@ fn private_root(root: &Path) -> std::io::Result<()> {
     if let Some(parent) = root.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    match DirBuilder::new().mode(0o700).create(root) {
+    match private_fs::dir_builder().create(root) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => check_private(root),
         Err(e) => Err(e),
@@ -773,7 +771,7 @@ fn private_root(root: &Path) -> std::io::Result<()> {
 
 fn check_private(dir: &Path) -> std::io::Result<()> {
     let meta = std::fs::symlink_metadata(dir)?;
-    if !meta.is_dir() || meta.permissions().mode() & 0o077 != 0 {
+    if !meta.is_dir() || !private_fs::owner_only(&meta) {
         return Err(std::io::Error::other(
             "the attachment folder is not private",
         ));
@@ -786,7 +784,7 @@ fn check_private(dir: &Path) -> std::io::Result<()> {
 pub fn private_dir(root: &Path, sub: &str) -> std::io::Result<PathBuf> {
     let dir = root.join(sub);
     for d in [root, dir.as_path()] {
-        match DirBuilder::new().mode(0o700).create(d) {
+        match private_fs::dir_builder().create(d) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => check_private(d)?,
             Err(e) => return Err(e),

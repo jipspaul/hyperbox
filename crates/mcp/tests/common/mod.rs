@@ -6,11 +6,11 @@ use std::sync::Mutex;
 
 use hyperbox_core::contract::model::AccountId;
 use hyperbox_core::contract::{Error, Result};
-use hyperbox_mcp::Id;
 use hyperbox_mcp::host::{
-    AccountInfo, DraftInput, EventEdit, EventInput, Host, Organize, SignatureInput, SnippetChange,
-    Stored, ThemeInput, Written,
+    AccountInfo, CallOutcome, DraftInput, EventEdit, EventInput, Host, Organize, SignatureInput,
+    SnippetChange, Stored, ThemeInput, Written,
 };
+use hyperbox_mcp::{Id, Kind};
 use serde_json::{Value, json};
 
 /// Two Accounts with calendars. An id's last digit is its Account (`thr_11` is in 1); an
@@ -21,6 +21,8 @@ use serde_json::{Value, json};
 pub struct FakeHost {
     pub calls: Mutex<Vec<String>>,
     pub settings: Mutex<HashMap<String, Value>>,
+    /// How each tool call ended, as the hub told it.
+    pub outcomes: Mutex<Vec<(Kind, String, CallOutcome)>>,
 }
 
 fn path(key: &Stored) -> String {
@@ -279,5 +281,12 @@ impl Host for FakeHost {
     async fn change_snippet(&self, change: SnippetChange) -> Result<Written> {
         self.record(format!("snippet {change:?}"));
         Ok(written(json!({})))
+    }
+
+    fn called(&self, agent: Kind, tool: &str, outcome: CallOutcome) {
+        self.outcomes
+            .lock()
+            .unwrap()
+            .push((agent, tool.to_owned(), outcome));
     }
 }

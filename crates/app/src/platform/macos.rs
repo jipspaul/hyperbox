@@ -58,6 +58,30 @@ impl Platform for MacOS {
         true
     }
 
+    /// The app draws to the window's top edge; the title bar keeps only its buttons, as in
+    /// Apple's own apps.
+    fn content_under_title_bar(&self) -> bool {
+        true
+    }
+
+    /// The person's choice in System Settings › Desktop & Dock, read at each double click.
+    fn title_bar_double_click(&self) -> super::TitleBarClick {
+        match ffi::hyperbox_app_title_bar_double_click() {
+            0 => super::TitleBarClick::Nothing,
+            2 => super::TitleBarClick::Minimize,
+            _ => super::TitleBarClick::Zoom,
+        }
+    }
+
+    /// The title bar draws no title over the app (`window_chrome.mm`).
+    fn prepare_main_window(&self, engine: std::pin::Pin<&mut cxx_qt_lib::QQmlApplicationEngine>) {
+        ffi::hyperbox_app_follow_title_bar(engine);
+    }
+
+    fn title_bar_changed(&self) {
+        ffi::hyperbox_app_apply_title_bar();
+    }
+
     fn compose_word(&self) -> &'static str {
         "New Message"
     }
@@ -100,6 +124,21 @@ impl Platform for MacOS {
     /// A dispatch source for the system's memory pressure warnings (`pressure`).
     fn watch_memory_pressure(&self, relieve: extern "C" fn()) {
         pressure::watch(relieve);
+    }
+
+    /// The physical footprint, what Activity Monitor shows: it counts the GPU surfaces too.
+    fn memory_mb(&self) -> Option<u64> {
+        let mut info = std::mem::MaybeUninit::<libc::rusage_info_v4>::zeroed();
+        // SAFETY: the kernel fills a `rusage_info_v4` for the V4 flavor; the buffer is that size.
+        let filled = unsafe {
+            libc::proc_pid_rusage(
+                libc::getpid(),
+                libc::RUSAGE_INFO_V4,
+                info.as_mut_ptr().cast::<libc::rusage_info_t>(),
+            )
+        };
+        // SAFETY: zeroed is a valid value, and a 0 answer filled it.
+        (filled == 0).then(|| unsafe { info.assume_init() }.ri_phys_footprint / (1024 * 1024))
     }
 
     /// The background class (CPU and I/O), for the calling thread.

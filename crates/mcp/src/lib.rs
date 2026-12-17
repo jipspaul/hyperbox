@@ -15,6 +15,6 @@ pub mod tools;
 
 pub use access::{Access, Action, Column, Preset};
 pub use agents::{Agent, Agents, Kind};
-pub use host::Host;
+pub use host::{CallOutcome, Host};
 pub use hub::Hub;
 pub use ids::Id;

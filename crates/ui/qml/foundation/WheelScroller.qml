@@ -9,11 +9,13 @@ import Hyperbox.Ui
 // - a mouse wheel moves one step per notch (GTK's step: the view height to the power 2/3, scaled
 //   by the desktop's wheel lines), eased over duration-fast; more notches extend the same move;
 // - reduced motion: no easing and no glide;
-// - `overscroll`: a touchpad past the start or the end moves the content on with resistance
-//   (GestureMotion.rubberBand, a transform: contentY stays at the end, so the view lays out
-//   nothing), and it springs back when the fingers lift. A view that opts in keeps such a scroll
-//   (the item below no longer gets it), so only outer views set it. Not under reduced motion.
-//   A mouse never stretches and never scrolls past an end, as on macOS, where only a trackpad or a
+// - `overscroll`, on a platform whose scroll views are `elastic` (macOS; GNOME and KDE stop at the
+//   edge): a touchpad past the start or the end moves the content on with resistance, as AppKit's
+//   NSScrollView (`stiffness`: 1 px per 20 px of finger travel), and it springs back when the
+//   fingers lift, as AppKit's rebound; a glide that runs into an end bounces there. A transform
+//   moves the content: contentY stays at the end, so the view lays out nothing. A view that
+//   opts in keeps such a scroll (the item below no longer gets it), so only outer views set it.
+//   Not under reduced motion. A mouse never stretches and never scrolls past an end, as on macOS, where only a trackpad or a
 //   Magic Mouse is elastic. Fingers are known by the event's source (WheelSource), not by its
 //   deltas: macOS gives a mouse wheel a pixel delta too, and the wheel then stretched the list.
 //   The stretch never outlives the fingers: it also springs back on a wheel notch, a press, a
@@ -41,6 +43,16 @@ Item {
     readonly property real minVelocity: 30
     // The finger samples that set the glide speed: the last 150 ms before the lift (GTK).
     readonly property int sampleWindow: 150
+    // The platform stretches its scroll views past an end (macOS). On Linux a stretch made the app
+    // feel like a web page (user feedback, 2026-12-16).
+    property bool elastic: Qt.platform.os === "osx"
+    // AppKit's elasticity, read from AppKit (_NSElasticDeltaForReboundDelta and
+    // _NSElasticDeltaForTimeDelta, macOS 27; WebKit's ScrollingEffectsController has the same
+    // numbers): the stretch is the finger travel / stiffness, and a rebound from x0 at speed v0 is
+    // (x0 + v0 · amplitude · t) · e^(−stiffness / period · t).
+    readonly property real stiffness: 20
+    readonly property real reboundPeriod: 1.6
+    readonly property real reboundAmplitude: 0.31
 
     // The view moves now: a wheel step, a touchpad move or a glide. A scroll bar shows on it.
     readonly property bool scrolling: step.running || glide.running || home.running || recent.running
@@ -141,10 +153,10 @@ Item {
 
     // Overscroll: the fingers move past an end, or back from it. True when it took `dy`.
     function overStretch(dy, wheel) {
-        if (!overscroll || Theme.motionScale === 0 || dy === 0) return false
+        if (!overscroll || !elastic || Theme.motionScale === 0 || dy === 0) return false
         if (bounce.running) {
             bounce.stop()
-            stretch = GestureMotion.rubberBandFrom(shift.y, flickable.height)
+            stretch = shift.y * stiffness * touchpadFactor
         }
         if (stretch === 0) {
             const past = (dy > 0 && flickable.contentY <= minY()) || (dy < 0 && flickable.contentY >= maxY())
@@ -165,32 +177,49 @@ Item {
         if (wheel.phase === Qt.NoScrollPhase) quiet.restart()
         return true
     }
+    // `value` is in content px, the finger travel times touchpadFactor; AppKit divides the
+    // finger travel.
     function setStretch(value) {
         stretch = value
-        shift.y = GestureMotion.rubberBand(value, flickable.height)
+        shift.y = value / touchpadFactor / stiffness
     }
     // The fingers lifted: the content goes back from where it is on the screen.
     function springBack() {
         quiet.stop()
         if (stretch === 0) return
         stretch = 0
+        rebound(0)
+    }
+    // AppKit's rebound from the stretch on screen, at `speed` px/s past the end (a glide that ran
+    // into it): out a little, then back.
+    function rebound(speed) {
         bounce.from = shift.y
-        bounce.duration = GestureMotion.settleDuration(shift.y, 0)
-        if (bounce.duration > 0) bounce.restart()
-        else shift.y = 0
+        bounce.speed = speed
+        bounce.elapsed = 0
+        bounce.restart()
     }
     // A transform on the content, not contentY: the view keeps its bounds and lays out nothing.
     // Flickable owns its content item's y, so no Animator can move it; this one number animates
     // on the GUI thread and moves one transform node.
     Translate { id: shift }
     Component.onCompleted: if (overscroll) flickable.contentItem.transform = [shift]
-    NumberAnimation {
+    FrameAnimation {
         id: bounce
-        target: shift
-        property: "y"
-        to: 0
-        easing.type: Easing.BezierSpline
-        easing.bezierCurve: Theme.easing.enter
+        property real from: 0
+        property real speed: 0
+        property real elapsed: 0
+        onTriggered: {
+            elapsed += frameTime
+            const y = (from + speed * root.reboundAmplitude * elapsed)
+                    * Math.exp(-root.stiffness / root.reboundPeriod * elapsed)
+            // A bounce from the end peaks at period / stiffness; it ends after that.
+            if (Math.abs(y) < 0.5 && elapsed >= root.reboundPeriod / root.stiffness) {
+                shift.y = 0
+                stop()
+            } else {
+                shift.y = y
+            }
+        }
     }
     // A touchpad without scroll phases sends no ScrollEnd: a pause ends its stretch, as the
     // gesture recognizer ends such a swipe after the same time.
@@ -338,7 +367,13 @@ Item {
             velocity *= Math.exp(-root.friction * frameTime)
             const before = root.flickable.contentY
             root.moveBy(velocity * frameTime)
-            if (Math.abs(velocity) < root.minVelocity || root.flickable.contentY === before) stop()
+            if (Math.abs(velocity) < root.minVelocity) {
+                stop()
+            } else if (root.flickable.contentY === before) {
+                stop()
+                // An elastic view bounces where the glide runs into its end, as AppKit's.
+                if (root.overscroll && root.elastic && root.stretch === 0) root.rebound(velocity)
+            }
         }
     }
 

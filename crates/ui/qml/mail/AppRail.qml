@@ -32,6 +32,9 @@ T.Pane {
     property string moreNote: ""
     // The dev profile's name ("Devel"); "" for the release app.
     property string profile: ""
+    // The room at the rail's top that the window keeps for its own buttons (the macOS window
+    // buttons); the first button starts below it.
+    property real buttonsRoom: 0
 
     signal mailRequested(int reason)
     signal calendarRequested(int reason)
@@ -61,7 +64,7 @@ T.Pane {
     implicitWidth: Theme.railWidth
     Layout.preferredWidth: Theme.railWidth
     Layout.fillHeight: true
-    topPadding: 10
+    topPadding: buttonsRoom > 0 ? buttonsRoom + 6 : 10
     bottomPadding: 10
     leftPadding: 0
     rightPadding: 0

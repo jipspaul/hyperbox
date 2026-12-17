@@ -1,4 +1,4 @@
-//! Systems that do not have their own choices yet (Windows): Qt's defaults, and the trait's
+//! Systems that do not have their own choices yet (the BSDs): Qt's defaults, and the trait's
 //! bodies for everything else.
 
 use super::Platform;

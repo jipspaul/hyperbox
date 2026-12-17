@@ -78,7 +78,7 @@ def message(rel: dict) -> dict:
             {"name": "Install", "value": f"```sh\n{INSTALL}\n```", "inline": False},
             {
                 "name": "Downloads",
-                "value": f"[Linux AppImage and macOS DMG]({rel['url']}) · [hyperbox.email]({SITE})",
+                "value": f"[Linux AppImage, macOS DMG and Windows installer]({rel['url']}) · [hyperbox.email]({SITE})",
                 "inline": False,
             },
             {"name": "Update", "value": "An installed Hyperbox updates itself.", "inline": False},

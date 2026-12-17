@@ -10,10 +10,10 @@ use crate::stack::StackReport;
 
 /// A closed set of names: `as_str` gives the name that goes out, `parse` reads one (from QML).
 macro_rules! names {
-    ($(#[$meta:meta])* $name:ident { $($variant:ident = $text:literal),+ $(,)? }) => {
+    ($(#[$meta:meta])* $name:ident { $($(#[$vmeta:meta])* $variant:ident = $text:literal),+ $(,)? }) => {
         $(#[$meta])*
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub enum $name { $($variant),+ }
+        pub enum $name { $($(#[$vmeta])* $variant),+ }
 
         impl $name {
             pub const ALL: &'static [$name] = &[$($name::$variant),+];
@@ -101,6 +101,7 @@ names!(
         Search = "search", Settings = "settings", Calendar = "calendar", Invitation = "invitation",
         List = "list", Toast = "toast", AppMenu = "app_menu", Tray = "tray", Link = "link",
         Drag = "drag", Gesture = "gesture", Paste = "paste", Button = "button",
+        Import = "import", Agent = "agent",
     }
 );
 
@@ -109,11 +110,17 @@ names!(
     View { Day = "day", Week = "week", Month = "month" }
 );
 
-/// What a feature names besides itself: the Settings page, the calendar view.
+names!(
+    /// The AI backend that ran an `ai_ask`.
+    Backend { Claude = "claude", Codex = "codex" }
+);
+
+/// What a feature names besides itself: the Settings page, the calendar view, the AI backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Detail {
     Page(Page),
     View(View),
+    Backend(Backend),
 }
 
 impl Detail {
@@ -121,6 +128,7 @@ impl Detail {
         match self {
             Detail::Page(p) => p.as_str(),
             Detail::View(v) => v.as_str(),
+            Detail::Backend(b) => b.as_str(),
         }
     }
 
@@ -129,6 +137,7 @@ impl Detail {
         match feature {
             Feature::SettingsPage => Page::parse(text).map(Detail::Page),
             Feature::CalendarView => View::parse(text).map(Detail::View),
+            Feature::AiAsk => Backend::parse(text).map(Detail::Backend),
             _ => None,
         }
     }
@@ -137,6 +146,7 @@ impl Detail {
         match self {
             Detail::Page(_) => "page",
             Detail::View(_) => "view",
+            Detail::Backend(_) => "backend",
         }
     }
 }
@@ -186,7 +196,8 @@ impl Screen {
 
 names!(
     Step {
-        Started = "started", ProviderChosen = "provider_chosen", SignedIn = "signed_in",
+        Started = "started", ProviderChosen = "provider_chosen",
+        ProviderFound = "provider_found", SignedIn = "signed_in",
         FirstSyncDone = "first_sync_done", FirstMailOpened = "first_mail_opened",
     }
 );
@@ -227,6 +238,43 @@ names!(
     SyncKind { Full = "full" }
 );
 names!(UpdateStep { Found = "found", Installed = "installed", Failed = "failed" });
+names!(
+    /// Where an update failed: the check, the download, or the install at quit (seen at the next
+    /// start, which still runs the old version).
+    UpdateStage { Check = "check", Download = "download", Install = "install" }
+);
+names!(
+    /// The kind of an MCP agent (`hyperbox_mcp::Kind`).
+    AgentKind { Claude = "claude", Codex = "codex", Other = "other" }
+);
+names!(
+    /// How an agent's tool call ended (`hyperbox_mcp::CallOutcome`).
+    CallOutcome {
+        Ok = "ok", NoTool = "no_tool", NoAccess = "no_access",
+        NeedsApproval = "needs_approval", Refused = "refused",
+    }
+);
+names!(
+    /// The MCP tools (`hyperbox_mcp::tools::all`): a test in the app crate checks that each
+    /// one is here.
+    AgentTool {
+        HyperboxStatus = "hyperbox_status", SearchThreads = "search_threads",
+        ReadThread = "read_thread", ListFolders = "list_folders", FindPeople = "find_people",
+        GetAttachment = "get_attachment", SaveAttachment = "save_attachment",
+        OrganizeThreads = "organize_threads", Undo = "undo", ListDrafts = "list_drafts",
+        CreateDraft = "create_draft", UpdateDraft = "update_draft", DeleteDraft = "delete_draft",
+        SendDraft = "send_draft", CancelSend = "cancel_send", ListEvents = "list_events",
+        FindFreeTime = "find_free_time", CreateEvent = "create_event",
+        UpdateEvent = "update_event", DeleteEvent = "delete_event",
+        RespondToInvitation = "respond_to_invitation", OpenInHyperbox = "open_in_hyperbox",
+        GetSettings = "get_settings", ChangeSettings = "change_settings",
+        ListThemes = "list_themes", CreateTheme = "create_theme", UpdateTheme = "update_theme",
+        DeleteTheme = "delete_theme", UseTheme = "use_theme", GetSignatures = "get_signatures",
+        SetSignature = "set_signature", ListSnippets = "list_snippets",
+        CreateSnippet = "create_snippet", ChangeSnippet = "change_snippet",
+        DeleteSnippet = "delete_snippet",
+    }
+);
 names!(Desktop { Kde = "kde", Gnome = "gnome", Hyprland = "hyprland", Sway = "sway", Xfce = "xfce", Cinnamon = "cinnamon", Other = "other", Macos = "macos" });
 names!(Session { Wayland = "wayland", X11 = "x11", Macos = "macos" });
 names!(Gpu { Nvidia = "nvidia", Amd = "amd", Intel = "intel", Apple = "apple", Other = "other" });
@@ -383,9 +431,17 @@ pub struct Started {
     pub gpu: Gpu,
 }
 
+names!(
+    /// Why an `app.active` went out: the day's first, or again the same day because the facts
+    /// changed (an account came or went, an account's first sync gave the mailbox's size).
+    #[derive(Default)]
+    ActiveTrigger { #[default] Day = "day", Accounts = "accounts", FirstSync = "first_sync" }
+);
+
 /// The facts of one active day. The look and every other setting go in `app.settings.snapshot`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Active {
+    pub trigger: ActiveTrigger,
     pub accounts: Vec<Provider>,
     pub mailbox: Option<Mailbox>,
     pub memory_mb: Option<u64>,
@@ -411,9 +467,12 @@ pub enum Event {
         via: Via,
         detail: Option<Detail>,
     },
+    /// A step of the first run. `provider` is the button's kind (`imap` for "Other provider");
+    /// `brand` is the account's own kind where it is known (the address lookup's answer).
     OnboardingStep {
         step: Step,
         provider: Option<Provider>,
+        brand: Option<Provider>,
     },
     /// A page of account setup showed, in the first run or from Settings.
     SetupPageShown {
@@ -441,10 +500,13 @@ pub enum Event {
         kind: ErrorKind,
         count: u64,
     },
-    /// `kind` when the engine gave one: an Outbox failure gives only a text, which stays home.
+    /// An Outbox Message did not leave: the error's kind (never its text), and whether it
+    /// waits for another try (`retry`) or failed for good. A Message that waits goes out once
+    /// per run.
     SendFailed {
         provider: Provider,
         kind: Option<ErrorKind>,
+        retry: bool,
     },
     Crash {
         ran_s: Option<u64>,
@@ -474,9 +536,19 @@ pub enum Event {
     RenderFallback {
         count: u64,
     },
+    /// An MCP agent's tool calls in one minute, by agent kind, tool and outcome; never their
+    /// arguments or results. `tool` is none for a name that is no tool.
+    AgentCalled {
+        agent: AgentKind,
+        tool: Option<AgentTool>,
+        outcome: CallOutcome,
+        count: u64,
+    },
+    /// `stage` goes only with `Failed`.
     Update {
         step: UpdateStep,
         to_version: Option<Version>,
+        stage: Option<UpdateStage>,
     },
     AnalyticsDisabled {
         place: Where,
@@ -504,6 +576,7 @@ impl Event {
             Event::OnboardingStep { step, .. } => match step {
                 Step::Started => "app.onboarding.started",
                 Step::ProviderChosen => "app.onboarding.provider.chosen",
+                Step::ProviderFound => "app.onboarding.provider.found",
                 Step::SignedIn => "app.onboarding.signed_in",
                 Step::FirstSyncDone => "app.onboarding.first_sync.completed",
                 Step::FirstMailOpened => "app.onboarding.first_mail.opened",
@@ -521,6 +594,7 @@ impl Event {
             Event::ErrorLogged { .. } => "app.error.logged",
             Event::QmlError { .. } => "app.ui.qml.failed",
             Event::RenderFallback { .. } => "app.mail.render.failed",
+            Event::AgentCalled { .. } => "app.ai.agent.called",
             Event::Update { step, .. } => match step {
                 UpdateStep::Found => "app.update.found",
                 UpdateStep::Installed => "app.update.installed",
@@ -551,6 +625,7 @@ impl Event {
                 put("gpu", json!(s.gpu.as_str()));
             }
             Event::AppActive(a) => {
+                put("trigger", json!(a.trigger.as_str()));
                 for provider in Provider::ALL {
                     let n = a.accounts.iter().filter(|p| *p == provider).count();
                     put(&format!("accounts_{}", provider.as_str()), json!(n));
@@ -576,9 +651,14 @@ impl Event {
                     put(detail.key(), json!(detail.as_str()));
                 }
             }
-            Event::OnboardingStep { provider, .. } => {
+            Event::OnboardingStep {
+                provider, brand, ..
+            } => {
                 if let Some(provider) = provider {
                     put("provider", json!(provider.as_str()));
+                }
+                if let Some(brand) = brand {
+                    put("brand", json!(brand.as_str()));
                 }
             }
             Event::SetupPageShown {
@@ -626,8 +706,13 @@ impl Event {
                 put("kind", json!(kind.as_str()));
                 put("count", json!(count));
             }
-            Event::SendFailed { provider, kind } => {
+            Event::SendFailed {
+                provider,
+                kind,
+                retry,
+            } => {
                 put("provider", json!(provider.as_str()));
+                put("retry", json!(retry));
                 if let Some(kind) = kind {
                     put("kind", json!(kind.as_str()));
                 }
@@ -670,14 +755,34 @@ impl Event {
                 put("count", json!(count));
             }
             Event::RenderFallback { count } => put("count", json!(count)),
+            Event::AgentCalled {
+                agent,
+                tool,
+                outcome,
+                count,
+            } => {
+                put("agent", json!(agent.as_str()));
+                if let Some(tool) = tool {
+                    put("tool", json!(tool.as_str()));
+                }
+                put("outcome", json!(outcome.as_str()));
+                put("count", json!(count));
+            }
             Event::Panicked(stack) => put("stack", stack.json()),
             Event::ErrorLogged { place, count } => {
                 put("place", json!(place.0));
                 put("count", json!(count));
             }
-            Event::Update { to_version, .. } => {
+            Event::Update {
+                step,
+                to_version,
+                stage,
+            } => {
                 if let Some(v) = to_version {
                     put("to_version", json!(v.0));
+                }
+                if let (UpdateStep::Failed, Some(stage)) = (step, stage) {
+                    put("stage", json!(stage.as_str()));
                 }
             }
             Event::AnalyticsDisabled { place, days } => {

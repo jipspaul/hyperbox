@@ -85,8 +85,9 @@ settings! {
     // Accounts
     SyncWindow = "sync_window": Choice(&["14", "30", "90", "365", "all"]),
     // Notifications
-    SystemNotifications = "system_notifications": Choice(&["on", "off", "unasked"]),
+    SystemNotifications = "system_notifications": Choice(&["on", "off", "unasked", "unknown", "unsupported"]),
     DockBadge = "dock_badge": Bool,
+    DockBadgeCount = "dock_badge_count": Choice(&["new", "unread"]),
     NotifyAbout = "notify_about": Choice(&["all", "people", "nothing"]),
     NotifyByAccount = "notify_by_account": Count,
     // Booking
@@ -101,6 +102,12 @@ settings! {
     // AI
     Ai = "ai": Bool,
     AiBackend = "ai_backend": Choice(&["auto", "claude", "codex"]),
+    // The models of `hyperbox_ai::AiBackend::models` (a test in the app checks them); a model
+    // this list does not name, never its id, goes as `other`.
+    AiModel = "ai_model": Choice(&[
+        "default", "sonnet", "opus", "haiku", "gpt-5.6-terra", "gpt-5.5", "gpt-5.4",
+        "gpt-5.4-mini", "other",
+    ]),
     Agents = "agents": Count,
     // Advanced
     PreparedPages = "prepared_pages": Count,
@@ -111,7 +118,8 @@ settings! {
 pub struct Settings(pub BTreeMap<Setting, Value>);
 
 impl Settings {
-    /// From the app's JSON object: an unknown name or a value outside its rule is left out.
+    /// From the app's JSON object: an unknown name or a value outside its rule is left out. A
+    /// choice that has `other` takes any other text as `other`.
     pub fn parse(json: &str) -> Settings {
         match serde_json::from_str::<Value>(json) {
             Ok(Value::Object(map)) => Settings::from_map(&map),
@@ -124,10 +132,18 @@ impl Settings {
             map.iter()
                 .filter_map(|(name, value)| {
                     let setting = Setting::parse(name)?;
-                    setting
-                        .rule()
-                        .allows(value)
-                        .then(|| (setting, value.clone()))
+                    let rule = setting.rule();
+                    let value = match rule {
+                        Rule::Choice(list)
+                            if list.contains(&"other")
+                                && value.is_string()
+                                && !rule.allows(value) =>
+                        {
+                            json!("other")
+                        }
+                        _ => value.clone(),
+                    };
+                    rule.allows(&value).then_some((setting, value))
                 })
                 .collect(),
         )

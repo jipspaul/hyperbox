@@ -1,13 +1,13 @@
 #include "relativetime.h"
 #include <QtCore/QDateTime>
+#include <iterator>
 
 QString RelativeTime::format(qint64 seconds, qint64 nowSeconds, const QString &localeName)
 {
     UErrorCode error = U_ZERO_ERROR;
     if (!formatter || cachedLocale != localeName) {
-        formatter = std::make_unique<icu::RelativeDateTimeFormatter>(
-            icu::Locale(localeName.toLatin1().constData()), nullptr, UDAT_STYLE_SHORT,
-            UDISPCTX_CAPITALIZATION_NONE, error);
+        formatter.reset(ureldatefmt_open(localeName.toLatin1().constData(), nullptr,
+                                         UDAT_STYLE_SHORT, UDISPCTX_CAPITALIZATION_NONE, &error));
         if (U_FAILURE(error)) {
             formatter.reset();
             return {};
@@ -16,9 +16,12 @@ QString RelativeTime::format(qint64 seconds, qint64 nowSeconds, const QString &l
     }
 
     const auto elapsed = qAbs(seconds - nowSeconds);
-    icu::UnicodeString result;
+    UChar result[128];
+    int32_t length = 0;
     if (elapsed < 60) {
-        formatter->format(UDAT_DIRECTION_PLAIN, UDAT_ABSOLUTE_NOW, result, error);
+        // A zero offset in seconds is "now".
+        length = ureldatefmt_format(formatter.get(), 0.0, UDAT_REL_UNIT_SECOND, result,
+                                    std::size(result), &error);
     } else {
         auto count = elapsed / 60;
         auto unit = UDAT_REL_UNIT_MINUTE;
@@ -41,7 +44,11 @@ QString RelativeTime::format(qint64 seconds, qint64 nowSeconds, const QString &l
             count = elapsed / 3600;
             unit = UDAT_REL_UNIT_HOUR;
         }
-        formatter->formatNumeric(seconds < nowSeconds ? -count : count, unit, result, error);
+        length = ureldatefmt_formatNumeric(formatter.get(),
+                                           double(seconds < nowSeconds ? -count : count), unit,
+                                           result, std::size(result), &error);
     }
-    return QString::fromUtf16(result.getBuffer(), result.length());
+    if (U_FAILURE(error))
+        return {};
+    return QString::fromUtf16(reinterpret_cast<const char16_t *>(result), length);
 }

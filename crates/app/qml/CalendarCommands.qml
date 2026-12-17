@@ -11,7 +11,9 @@ Item {
     readonly property bool opened: sheet.item?.visible ?? false
     readonly property var sources: [event, calendar]
 
-    function openShortcuts() {
+    // `via`: the path that opened it (? by default), for the usage count.
+    function openShortcuts(via = "shortcut") {
+        Analytics.count("shortcuts_sheet", via)
         sheet.active = true
         sheet.item.open()
     }
@@ -42,7 +44,7 @@ Item {
         id: calendar
         active: commands.page.activePage
         rank: 1
-        showShortcuts: () => commands.openShortcuts()
+        showShortcuts: via => commands.openShortcuts(via)
         groups: () => {
             const page = commands.page
             const rows = []
@@ -56,7 +58,7 @@ Item {
             rows.push(...[
                 ["day", qsTr("Day view"), "D"], ["week", qsTr("Week view"), "W"], ["month", qsTr("Month view"), "M"]
             ].map(([mode, label, kbd]) => ({id: "view:" + mode, label, kbd, icon: "calendar", current: mode === page.viewMode, run: () => page.changeView(mode, false, "palette")})))
-            rows.push({id: "shortcuts", label: qsTr("Keyboard shortcuts"), icon: "keyboard", kbd: "?", run: () => commands.openShortcuts()})
+            rows.push({id: "shortcuts", label: qsTr("Keyboard shortcuts"), icon: "keyboard", kbd: "?", run: () => commands.openShortcuts("palette")})
             return [{title: qsTr("Calendar"), items: rows}]
         }
     }

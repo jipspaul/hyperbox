@@ -255,6 +255,67 @@ pub fn part(raw: &[u8], path: &str) -> Option<Vec<u8>> {
     (!matches!(part.body, PartType::Multipart(_))).then(|| part.contents().to_vec())
 }
 
+/// A part an HTML body can show by `cid:` (see [`content_parts`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContentPart {
+    /// The Content-ID, without angle brackets.
+    pub id: Option<String>,
+    /// The file name as sent, without any folder part.
+    pub name: Option<String>,
+    pub data: Vec<u8>,
+}
+
+/// The parts an HTML body can show by `cid:`, with their decoded bytes: every part with a
+/// Content-ID, and the images without one (a part the sender gave a new id, or none, keeps its
+/// file name). The parts of an attached message count too: a forward's quoted HTML shows its
+/// images by the ids they had in the original.
+pub fn content_parts(raw: &[u8]) -> Vec<ContentPart> {
+    let mut found = Vec::new();
+    if let Some(message) = MessageParser::default().parse(raw) {
+        collect_content_parts(&message, &mut found);
+    }
+    found
+}
+
+fn collect_content_parts(message: &Message<'_>, found: &mut Vec<ContentPart>) {
+    for part in &message.parts {
+        match &part.body {
+            PartType::Multipart(_) => {}
+            PartType::Message(inner) => collect_content_parts(inner, found),
+            _ => {
+                let id = part
+                    .content_id()
+                    .map(|id| {
+                        id.trim()
+                            .trim_start_matches('<')
+                            .trim_end_matches('>')
+                            .trim()
+                    })
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_string);
+                if id.is_none() && !mime_type(part).starts_with("image/") {
+                    continue;
+                }
+                let name = part
+                    .attachment_name()
+                    .map(|name| {
+                        name.rsplit(['/', '\\'])
+                            .next()
+                            .unwrap_or(name)
+                            .trim()
+                            .to_string()
+                    })
+                    .filter(|name| !name.is_empty());
+                found.push(ContentPart {
+                    id,
+                    name,
+                    data: part.contents().to_vec(),
+                });
+            }
+        }
+    }
+}
+
 fn attachment_ids(message: &Message<'_>) -> Vec<u32> {
     let mut ids = message.attachments.clone();
     ids.extend(named_text_parts(message, &message.text_body));
@@ -397,5 +458,79 @@ mod draft_tests {
         );
         assert_eq!(draft.attachments[1].name, "note.txt");
         assert!(String::from_utf8_lossy(&draft.attachments[1].data).contains("private note"));
+    }
+}
+
+#[cfg(test)]
+mod content_part_tests {
+    use super::*;
+
+    /// An Outlook reply: its HTML shows `image001.png` by `cid:`, and it forwards a message whose
+    /// own quoted HTML shows an image of that message.
+    const REPLY: &str = concat!(
+        "From: Lina <lina@example.com>\r\nSubject: RE: Plan\r\n",
+        "Content-Type: multipart/mixed; boundary=m\r\n\r\n",
+        "--m\r\nContent-Type: multipart/related; boundary=r\r\n\r\n",
+        "--r\r\nContent-Type: text/html\r\n\r\n",
+        "<p>See below</p><img src=\"cid:image001.png@01DB1234.56789AB0\" alt=\"image001.png\">\r\n",
+        "--r\r\nContent-Type: image/png; name=\"image001.png\"\r\n",
+        "Content-ID: <image001.png@01DB1234.56789AB0>\r\n",
+        "Content-Disposition: inline; filename=\"image001.png\"\r\n",
+        "Content-Transfer-Encoding: base64\r\n\r\niVBORw0K\r\n",
+        "--r--\r\n",
+        "--m\r\nContent-Type: message/rfc822\r\n\r\n",
+        "From: Karim <karim@example.com>\r\nSubject: Plan\r\n",
+        "Content-Type: multipart/related; boundary=i\r\n\r\n",
+        "--i\r\nContent-Type: text/html\r\n\r\n<img src=\"cid:chart@example.com\">\r\n",
+        "--i\r\nContent-Type: image/gif\r\nContent-ID:  < chart@example.com > \r\n",
+        "Content-Transfer-Encoding: base64\r\n\r\nR0lGODlh\r\n",
+        "--i--\r\n",
+        "--m--\r\n"
+    );
+
+    #[test]
+    fn every_part_with_a_content_id_is_found_in_forwards_too() {
+        let parts = content_parts(REPLY.as_bytes());
+        let ids: Vec<_> = parts.iter().map(|p| p.id.as_deref()).collect();
+        assert_eq!(
+            ids,
+            [
+                Some("image001.png@01DB1234.56789AB0"),
+                Some("chart@example.com")
+            ]
+        );
+        assert_eq!(parts[0].name.as_deref(), Some("image001.png"));
+        assert_eq!(parts[1].name, None);
+        assert!(parts[0].data.starts_with(b"\x89PNG"));
+        assert!(parts[1].data.starts_with(b"GIF89a"));
+    }
+
+    #[test]
+    fn an_image_without_an_id_counts_by_its_name_and_other_files_do_not() {
+        let raw = concat!(
+            "Content-Type: multipart/mixed; boundary=m\r\n\r\n",
+            "--m\r\nContent-Type: text/html\r\n\r\n<p>Hi</p>\r\n",
+            "--m\r\nContent-Type: image/jpeg; name=\"photo.jpg\"\r\n",
+            "Content-Disposition: attachment; filename=\"C:\\\\Users\\\\photo.jpg\"\r\n\r\njpeg\r\n",
+            "--m\r\nContent-Type: application/pdf; name=\"plan.pdf\"\r\n\r\n%PDF\r\n",
+            "--m--\r\n"
+        );
+        let parts = content_parts(raw.as_bytes());
+        assert_eq!(parts.len(), 1, "{parts:?}");
+        assert_eq!(parts[0].id, None);
+        assert_eq!(parts[0].name.as_deref(), Some("photo.jpg"));
+    }
+
+    #[test]
+    fn broken_input_finds_nothing_and_never_panics() {
+        for raw in [
+            &b""[..],
+            b"\r\n\r\n",
+            b"Content-ID: <x>\r\n\r\nbody",
+            &REPLY.as_bytes()[..400],
+        ] {
+            let _ = content_parts(raw);
+        }
+        assert!(content_parts(b"Subject: hi\r\n\r\nplain").is_empty());
     }
 }

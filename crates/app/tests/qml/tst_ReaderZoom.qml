@@ -5,8 +5,8 @@ import Hyperbox.Ui
 import "../../../ui/tests/support"
 
 // Run by crates/app/tests/qml.rs. Overscroll and reader zoom on the Inbox, input through Qt's
-// platform path (WheelInput): a touchpad past the top of the list stretches it (a transform,
-// contentY stays) and it springs back; back past the end, the rest scrolls; a mouse wheel at the
+// platform path (WheelInput): on Linux a touchpad past the top of the list does nothing; on an
+// elastic platform (macOS) it stretches the list (a transform, contentY stays) and it springs back; back past the end, the rest scrolls; a mouse wheel at the
 // end does nothing. A stretch whose lift the window never got springs back on a mouse notch, a
 // press, a pointer that moves, or (phaseless events) after a pause. Ctrl+wheel, Ctrl+= / Ctrl+0
 // and a pinch over the reader change the text zoom of its pages (MailPage.fitScale), in steps.
@@ -63,6 +63,13 @@ Item {
                   Theme.motionScale = 1
                   const p = test.center(test.list)
                   const top = test.list.contentY
+                  const scroller = test.find(test.list, c => c.elastic !== undefined)
+                  test.begin(p)
+                  for (let i = 0; i < 4; i++) test.update(p, 4)
+                  test.end(p)
+                  check(Qt.platform.os === "osx" || (!scroller.elastic && test.stretch().y === 0 && test.list.contentY === top),
+                        "on Linux the list stops at its top: " + test.stretch().y)
+                  scroller.elastic = true // as on macOS
                   test.begin(p)
                   for (let i = 0; i < 4; i++) test.update(p, 4)
                   check(test.stretch() && test.stretch().y > 0 && test.stretch().y < 40,

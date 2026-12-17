@@ -93,7 +93,7 @@ pub fn set_desktop_identity() {
 pub unsafe fn configure_rendering() {
     if std::env::var_os("QSG_RENDER_LOOP").is_none() {
         // SAFETY: the caller promises that no other thread runs yet.
-        unsafe { std::env::set_var("QSG_RENDER_LOOP", "threaded") };
+        unsafe { platform::set_qt_env("QSG_RENDER_LOOP", "threaded") };
     }
 }
 

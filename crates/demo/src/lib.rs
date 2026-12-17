@@ -22,7 +22,7 @@ use hyperbox_core::contract::{BoxFuture, Error, Result};
 use hyperbox_core::demo::demo;
 
 use mail::DemoMessage;
-pub use mail::{LONG_THREAD, LONG_THREAD_LIST};
+pub use mail::{LONG_THREAD, LONG_THREAD_LIST, QUOTED_IMAGES};
 
 /// The "now" of the demo: 2026-11-10T10:00:00Z, a Tuesday. Tests and captures format the demo
 /// dates against it.
@@ -84,7 +84,7 @@ fn folders(tone: u8) -> Vec<RemoteFolder> {
     let mut list = vec![
         folder(mail::INBOX, "Inbox", Some(FolderRole::Inbox)),
         folder(mail::SENT, "Sent", Some(FolderRole::Sent)),
-        folder("DRAFT", "Drafts", Some(FolderRole::Drafts)),
+        folder(mail::DRAFTS, "Drafts", Some(FolderRole::Drafts)),
         folder(mail::TRASH, "Trash", Some(FolderRole::Trash)),
         folder("SPAM", "Spam", Some(FolderRole::Spam)),
         folder(mail::STARRED, "Starred", Some(FolderRole::Starred)),
@@ -131,7 +131,8 @@ impl DemoSource {
 
     /// The Account's demo mail `copies` times, for speed checks of long lists: copy 0 is the
     /// approved mail; each later copy has its own ids (remote, thread and Message-ID), so every
-    /// copy is its own Thread.
+    /// copy is its own Thread. The quoted images thread is in copy 0 only: it makes no Inbox row,
+    /// and a copy of its photo for each of 625 copies held 25 MB.
     pub fn repeated(tone: u8, copies: usize) -> Self {
         let one = Self::new(tone)
             .mail
@@ -142,6 +143,9 @@ impl DemoSource {
             for m in &one {
                 if copy == 0 {
                     mail.push(m.clone());
+                    continue;
+                }
+                if mail::quoted_images(m) {
                     continue;
                 }
                 let tag = format!("c{copy}");
@@ -163,6 +167,61 @@ impl DemoSource {
     /// A copy of what the app asked this source to do.
     pub fn recorded(&self) -> Recorded {
         self.record().clone()
+    }
+
+    /// The server's copies of the Messages sent so far, from the `from`th on, as a sync gives
+    /// them: read, in Sent, in the thread of the Message they answer. A new Message starts a
+    /// thread of its own, as at Gmail. This source's own sync never gives them: the demo's
+    /// stages choose when they come.
+    pub fn sent_copies(&self, from: usize) -> Vec<RemoteMessage> {
+        (self.record().sent.iter().enumerate().skip(from))
+            .map(|(n, (raw, thread))| {
+                let remote_id = sent_id(n);
+                RemoteMessage {
+                    provider_thread: Some(thread.clone().unwrap_or_else(|| remote_id.clone())),
+                    remote_id,
+                    folders: vec![mail::SENT.into()],
+                    flags: Flags {
+                        seen: true,
+                        ..Flags::default()
+                    },
+                    received: None,
+                    raw: raw.clone(),
+                }
+            })
+            .collect()
+    }
+
+    /// The server's copies of the drafts that Hyperbox keeps there now (`mirror_draft`), by
+    /// Message-ID, as a sync gives them: read drafts in Drafts. With no provider thread, a draft
+    /// joins the thread of the Message it answers by its References.
+    pub fn draft_copies(&self) -> Vec<RemoteMessage> {
+        let mut drafts: Vec<(String, Vec<u8>)> = self.record().drafts.clone().into_iter().collect();
+        drafts.sort();
+        (drafts.into_iter())
+            .map(|(message_id, raw)| RemoteMessage {
+                remote_id: format!("demo-draft-{message_id}"),
+                provider_thread: None,
+                folders: vec![mail::DRAFTS.into()],
+                flags: Flags {
+                    seen: true,
+                    draft: true,
+                    ..Flags::default()
+                },
+                received: None,
+                raw,
+            })
+            .collect()
+    }
+
+    /// The bytes of the server's copy of a sent Message, by the id `send` gave it.
+    fn sent_copy(&self, remote_id: &str) -> Option<Vec<u8>> {
+        let n: usize = remote_id.strip_prefix(SENT_PREFIX)?.parse().ok()?;
+        let record = self.record();
+        record
+            .sent
+            .get(n.checked_sub(1)?)
+            .map(|(raw, _)| raw.clone())
     }
 
     fn record(&self) -> MutexGuard<'_, Recorded> {
@@ -285,10 +344,10 @@ impl MailSource for DemoSource {
 
     fn body<'a>(&'a self, remote_id: &'a str) -> BoxFuture<'a, Result<Vec<u8>>> {
         Box::pin(async move {
-            self.messages()
-                .iter()
+            let mail = (self.messages().iter())
                 .find(|m| m.remote_id == remote_id)
-                .map(|m| m.raw.clone())
+                .map(|m| m.raw.clone());
+            mail.or_else(|| self.sent_copy(remote_id))
                 .ok_or_else(|| Error::NotFound("no such demo message".into()))
         })
     }
@@ -298,12 +357,12 @@ impl MailSource for DemoSource {
         remote_id: &'a str,
         part: &'a str,
     ) -> BoxFuture<'a, Result<Vec<u8>>> {
-        let data = self
-            .messages()
-            .iter()
+        let mail = (self.messages().iter())
             .find(|m| m.remote_id == remote_id)
             .and_then(|m| m.files.iter().find(|(p, _)| p == part))
-            .map(|(_, data)| data.clone())
+            .map(|(_, data)| data.clone());
+        let data = mail
+            .or_else(|| hyperbox_mime::part(&self.sent_copy(remote_id)?, part))
             .ok_or_else(|| Error::NotFound("no such demo attachment".into()));
         Box::pin(std::future::ready(data))
     }
@@ -381,17 +440,24 @@ impl MailSource for DemoSource {
 }
 
 impl MailSubmission for DemoSource {
-    /// Like Gmail, the server keeps the sent copy and names it.
+    /// Like Gmail, the server keeps the sent copy and names it ([`DemoSource::sent_copies`]).
     fn send<'a>(
         &'a self,
         raw: &'a [u8],
         thread: Option<&'a str>,
     ) -> BoxFuture<'a, Result<SentCopy>> {
         let mut recorded = self.record();
+        let id = sent_id(recorded.sent.len());
         recorded.sent.push((raw.to_vec(), thread.map(String::from)));
-        let id = format!("demo-sent-{}", recorded.sent.len());
         Box::pin(std::future::ready(Ok(SentCopy::ServerKept(Some(id)))))
     }
+}
+
+const SENT_PREFIX: &str = "demo-sent-";
+
+/// The id of the server's copy of the `n`th sent Message (from 0): `demo-sent-1` is the first.
+fn sent_id(n: usize) -> String {
+    format!("{SENT_PREFIX}{}", n + 1)
 }
 
 /// `bytes` with every `from` replaced by `to`.

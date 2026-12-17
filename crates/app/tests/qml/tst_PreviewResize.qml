@@ -8,7 +8,7 @@ import "../../../ui/tests/support"
 // phone's width while the attachment previewer was open crashed in
 // QQuickShaderEffectSource::itemGeometryChanged. This test opens the previewer on the image and
 // on the PDF of "Contract draft v3" in the real app window (Main.qml) and resizes the window
-// across width-medium (892 px) and down to 380 px several times, with frames in between. A
+// across width-medium (916 px) and down to 380 px several times, with frames in between. A
 // crash fails the run (the capture tool exits without its image).
 Item {
     id: test
@@ -47,7 +47,7 @@ Item {
     }
     function indexOf(ext) { return attachments().findIndex(f => f.name.endsWith(ext)) }
     // Widths that cross width-medium both ways and reach a phone's width.
-    readonly property var widths: [1280, 880, 900, 600, 380, 1000, 420, 892, 891, 1440, 380]
+    readonly property var widths: [1280, 900, 924, 600, 380, 1000, 420, 916, 915, 1440, 380]
     property int widthStep: 0
 
     StepDriver {

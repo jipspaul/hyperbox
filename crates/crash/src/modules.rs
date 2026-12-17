@@ -1,6 +1,6 @@
 //! The modules mapped into the process: the binary and each shared library, with its load
 //! address and the ID that names its symbols (the GNU build ID on Linux, the Mach-O UUID on
-//! macOS), as the server's symbol store keys them.
+//! macOS, the PDB's GUID and age on Windows), as the server's symbol store keys them.
 
 use std::fs;
 use std::io;
@@ -12,6 +12,7 @@ use findshlibs::{IterationControl, SharedLibrary, SharedLibraryId, TargetSharedL
 pub enum ImageKind {
     Elf,
     Macho,
+    Pe,
 }
 
 impl ImageKind {
@@ -19,6 +20,7 @@ impl ImageKind {
         match self {
             ImageKind::Elf => "elf",
             ImageKind::Macho => "macho",
+            ImageKind::Pe => "pe",
         }
     }
 
@@ -26,6 +28,7 @@ impl ImageKind {
         match text {
             "elf" => Some(ImageKind::Elf),
             "macho" => Some(ImageKind::Macho),
+            "pe" => Some(ImageKind::Pe),
             _ => None,
         }
     }
@@ -105,13 +108,19 @@ pub fn loaded() -> Vec<Module> {
         } else {
             name.into_owned()
         };
-        let file = path.rsplit('/').next().unwrap_or_default().to_owned();
+        let file = path
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or_default()
+            .to_owned();
         modules.push(Module {
             base: lib.actual_load_addr().0 as u64,
             size: lib.len() as u64,
             vmaddr: lib.stated_load_addr().0 as u64,
             kind: if cfg!(target_os = "macos") {
                 ImageKind::Macho
+            } else if cfg!(windows) {
+                ImageKind::Pe
             } else {
                 ImageKind::Elf
             },

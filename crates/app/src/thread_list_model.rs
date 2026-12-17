@@ -81,6 +81,9 @@ pub mod qobject {
         // Multi-select: the checked Threads (see `selection_text`) and how many.
         #[qproperty(QString, selection_json, READ, NOTIFY, cxx_name = "selectionJson")]
         #[qproperty(i32, checked_count, READ, NOTIFY, cxx_name = "checkedCount")]
+        // While true, a reload's rows wait (at most `HOLD_CAP`): rows that slide to their new
+        // places never meet a second change. `setSending` applies at once.
+        #[qproperty(bool, hold, READ, WRITE = set_hold, NOTIFY)]
         type ThreadListModel = super::ThreadListModelRust;
     }
 
@@ -272,10 +275,26 @@ pub mod qobject {
         #[cxx_name = "clearChecked"]
         fn clear_checked(self: Pin<&mut ThreadListModel>);
 
+        /// Your sends on their way, as JSON `[{ thread, account, date, snippet, files,
+        /// messageId, draftKey }]`: from its launch, each send's Thread shows as the store will
+        /// list it once the send's copy is in (`display::virtual_row`), at its date place, also
+        /// when it is outside the loaded rows. Not in a search or the Drafts.
+        #[qinvokable]
+        #[cxx_name = "setSending"]
+        fn set_sending(self: Pin<&mut ThreadListModel>, json: &QString);
+
+        fn set_hold(self: Pin<&mut ThreadListModel>, hold: bool);
+
         /// The rows of the view are on screen: after the first read of a new view, and after
         /// each reload.
         #[qsignal]
         fn loaded(self: Pin<&mut ThreadListModel>);
+
+        /// The store lists the Thread of the send `message_id` as the send shows it, with its
+        /// copy in: its entry in `setSending` is no longer needed. Once per send.
+        #[qsignal]
+        #[cxx_name = "sendingConverged"]
+        fn sending_converged(self: Pin<&mut ThreadListModel>, thread: f64, message_id: QString);
 
         /// A short message for a toast: an action the engine refused (its row came back).
         #[qsignal]
@@ -285,13 +304,14 @@ pub mod qobject {
 
 use std::collections::{HashMap, HashSet};
 use std::pin::Pin;
+use std::time::{Duration, Instant};
 
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{
     QByteArray, QHash, QHashPair_i32_QByteArray, QList, QModelIndex, QString, QVariant,
 };
 use hyperbox_core::contract::Error;
-use hyperbox_core::contract::model::{AccountId, FolderId, ThreadId};
+use hyperbox_core::contract::model::{AccountId, FolderId, ThreadId, ThreadRow};
 use hyperbox_core::contract::query::{Query, Term};
 use hyperbox_core::contract::store::{Count, Page, Store};
 use hyperbox_sync::{AccountState, Event};
@@ -300,11 +320,15 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::mailbox::{self, Mailbox};
 use crate::service::{Service, service};
 use crate::view;
+use display::{Listed, Sending, SendingThread};
 use paging::FolderWindow;
 use rows::{Edit, Role, Row, edits, rows, selection_text};
 
 /// Rows per page.
 const PAGE: u32 = 50;
+/// How long `hold` keeps a reload's rows at most: no row slide lasts longer, and a hold that is
+/// never released cannot stop the list.
+const HOLD_CAP: Duration = Duration::from_secs(1);
 /// The most missing bodies the search footer counts (its tooltip says "10000 messages left").
 const MISSING_COUNT: u32 = 10_000;
 
@@ -366,6 +390,33 @@ pub struct ThreadListModelRust {
     matches: usize,
     /// The query generation of the rows on screen: rows of an older query are never kept.
     rows_generation: u64,
+    /// Your sends on their way (`setSending`).
+    sending: Vec<Sending>,
+    /// What the last reads found of the Threads of `sending`, for the view on screen.
+    sending_threads: HashMap<ThreadId, SendingThread>,
+    /// Threads the rows hold only for a send of theirs: the loaded page does not.
+    sending_extra: HashSet<ThreadId>,
+    /// The sends whose `sendingConverged` went out.
+    converged: HashSet<String>,
+    hold: bool,
+    /// The newest reload that waits for the end of the hold, and when the hold began.
+    held: Option<Loaded>,
+    held_since: Option<Instant>,
+}
+
+/// A reload's answer, as `apply_loaded` takes it.
+struct Loaded {
+    number: u64,
+    generation: u64,
+    limit: u32,
+    draft_limit: u32,
+    rows: Vec<Row>,
+    total: Count,
+    matches: Count,
+    kept: Vec<ThreadId>,
+    folders: Vec<(AccountId, Option<String>)>,
+    drafts: Option<(String, bool)>,
+    sending: HashMap<ThreadId, SendingThread>,
 }
 
 impl Drop for ThreadListModelRust {
@@ -510,6 +561,78 @@ fn search(text: &str) -> hyperbox_core::contract::Result<Query> {
     Ok(query)
 }
 
+/// By Thread of a send on its way: its row as the store lists it, and its Messages.
+type SendingRead = HashMap<ThreadId, (Option<ThreadRow>, Vec<Listed>)>;
+
+/// What a read finds of the Threads `ids` of your sends on their way, in the view of `query`:
+/// each Thread's row (the one in `page`, else the store's when the view holds the Thread) and,
+/// for a Thread the view holds, its Messages.
+fn read_sending(
+    store: &dyn Store,
+    query: &Query,
+    ids: &[ThreadId],
+    page: &[ThreadRow],
+    pinned: &HashMap<ThreadId, i64>,
+) -> hyperbox_core::contract::Result<SendingRead> {
+    let mut read = HashMap::new();
+    if ids.is_empty() {
+        return Ok(read);
+    }
+    let outside: Vec<ThreadId> = (ids.iter().copied())
+        .filter(|id| !page.iter().any(|r| r.id == *id))
+        .collect();
+    let matching = if outside.is_empty() {
+        Vec::new()
+    } else {
+        store.matching_thread_ids(query, &outside)?
+    };
+    let mut found = if matching.is_empty() {
+        Vec::new()
+    } else {
+        store.thread_rows(&matching)?
+    };
+    // As in the page: a fired reminder keeps its Thread as new as the reminder.
+    for row in &mut found {
+        if let Some(&fired) = pinned.get(&row.id) {
+            row.date = row.date.max(fired);
+        }
+    }
+    for &id in ids {
+        let row = page.iter().chain(&found).find(|r| r.id == id).cloned();
+        let messages = match (&row, store.thread(id)) {
+            (None, _) | (_, Err(Error::NotFound(_))) => Vec::new(),
+            (Some(_), Ok(messages)) => messages.iter().map(|(meta, _)| Listed::of(meta)).collect(),
+            (Some(_), Err(e)) => return Err(e),
+        };
+        read.insert(id, (row, messages));
+    }
+    Ok(read)
+}
+
+/// What `read_sending` found, with each row as the list shows it.
+fn sending_threads(
+    s: &Service,
+    read: SendingRead,
+    pinned: &HashSet<ThreadId>,
+) -> HashMap<ThreadId, SendingThread> {
+    (read.into_iter())
+        .map(|(id, (row, messages))| {
+            let row = row.map(|thread| {
+                let mut row = rows_of(s, thread);
+                row.no_reply = pinned.contains(&id);
+                row
+            });
+            (id, SendingThread { row, messages })
+        })
+        .collect()
+}
+
+/// The row of one Thread, as `rows` makes it.
+fn rows_of(s: &Service, thread: ThreadRow) -> Row {
+    let mut made = rows(s, vec![thread]);
+    made.remove(0)
+}
+
 impl cxx_qt::Initialize for qobject::ThreadListModel {
     fn initialize(self: Pin<&mut Self>) {
         let qt = self.qt_thread();
@@ -574,7 +697,7 @@ impl qobject::ThreadListModel {
         let limit = if !self.searching && !self.local_ready && self.mailbox_return_limit > PAGE {
             self.mailbox_return_limit
         } else if self.local_ready {
-            u32::try_from(self.rows.len() - self.kept.len())
+            u32::try_from(self.page_rows())
                 .unwrap_or(u32::MAX)
                 .max(PAGE)
         } else {
@@ -590,6 +713,7 @@ impl qobject::ThreadListModel {
             } else {
                 Vec::new()
             };
+        let sending = self.sending_ids();
         let number = self.started + 1;
         self.as_mut().rust_mut().started = number;
         let qt = self.qt_thread();
@@ -630,6 +754,7 @@ impl qobject::ThreadListModel {
                             Vec::new(),
                             folders,
                             Some((serde_json::json!({ "rows": drafts, "more": more }).to_string(), more)),
+                            HashMap::new(),
                         ));
                     }
                     let query = view.query(store)?;
@@ -646,7 +771,8 @@ impl qobject::ThreadListModel {
                             total.unread += u32::from(row.unread);
                         }
                         let extra = display::merge_pinned(&mut threads, rows, &pinned);
-                        return Ok((threads, total, matches, extra, folders, None));
+                        let sending = read_sending(store, &query, &sending, &threads, &pinned)?;
+                        return Ok((threads, total, matches, extra, folders, None, sending));
                     }
                     let all = view.query_all(store)?;
                     let total = store.count(&all)?;
@@ -661,53 +787,38 @@ impl qobject::ThreadListModel {
                         kept = still.iter().copied().filter(|id| !matching.contains(id)).collect();
                         display::merge_kept(&mut threads, store.thread_rows(&still)?);
                     }
-                    Ok((threads, total, matches, kept, folders, None))
+                    let sending = read_sending(store, &query, &sending, &threads, &pinned)?;
+                    Ok((threads, total, matches, kept, folders, None, sending))
                 })
                 .await;
             match read {
-                Ok((threads, total, matches, kept, folders, drafts)) => {
+                Ok((threads, total, matches, kept, folders, drafts, sending)) => {
                     let mut rows = rows(s, threads);
                     for row in &mut rows {
                         row.no_reply = pinned_ids.contains(&row.thread.id);
                     }
+                    let loaded = Loaded {
+                        number,
+                        generation,
+                        limit,
+                        draft_limit,
+                        rows,
+                        total,
+                        matches,
+                        kept,
+                        folders,
+                        drafts,
+                        sending: sending_threads(s, sending, &pinned_ids),
+                    };
                     let _ = qt.queue(move |mut model| {
-                        if model.generation == generation
-                            && model.server.local.is_none()
-                            && number > model.applied
-                        {
-                            if drafts.is_some() && draft_limit < model.draft_limit {
-                                // A later near-end request already asked for a larger window.
-                                return;
-                            }
-                            if model.local_ready
-                                && (limit as usize) < model.rows.len() - model.kept.len()
-                            {
-                                // A local page appended while this read was in flight.
-                                model.reload();
-                                return;
-                            }
-                            model.as_mut().rust_mut().local_ready = true;
-                            model.as_mut().rust_mut().local_error = None;
-                            if let Some((json, more)) = drafts {
-                                let mut rust = model.as_mut().rust_mut();
-                                rust.more_drafts = more;
-                                let json = QString::from(json.as_str());
-                                if rust.draft_headers_json != json {
-                                    rust.draft_headers_json = json;
-                                    model.as_mut().draft_headers_json_changed();
-                                }
-                            }
-                            if !model.searching {
-                                model.as_mut().open_folders(folders, number);
-                            }
-                            let loaded = rows.len() - kept.len();
-                            let more = loaded >= limit as usize
-                                && (limit as usize) < matches.threads as usize;
+                        if model.holding() {
                             let mut rust = model.as_mut().rust_mut();
-                            rust.matches = matches.threads as usize;
-                            rust.kept = kept.into_iter().collect();
-                            model.apply(rows, total, more, number);
+                            if rust.held.as_ref().is_none_or(|h| h.number < loaded.number) {
+                                rust.held = Some(loaded);
+                            }
+                            return;
                         }
+                        model.apply_loaded(loaded);
                     });
                 }
                 Err(e) => {
@@ -726,6 +837,231 @@ impl qobject::ThreadListModel {
                 }
             }
         });
+    }
+
+    /// Takes the answer of a reload, unless a newer one or another view came first.
+    fn apply_loaded(mut self: Pin<&mut Self>, loaded: Loaded) {
+        let Loaded {
+            number,
+            generation,
+            limit,
+            draft_limit,
+            rows,
+            total,
+            matches,
+            kept,
+            folders,
+            drafts,
+            sending,
+        } = loaded;
+        if self.generation != generation || self.server.local.is_some() || number <= self.applied {
+            return;
+        }
+        if drafts.is_some() && draft_limit < self.draft_limit {
+            // A later near-end request already asked for a larger window.
+            return;
+        }
+        if self.local_ready && (limit as usize) < self.page_rows() {
+            // A local page appended while this read was in flight.
+            self.reload();
+            return;
+        }
+        self.as_mut().rust_mut().local_ready = true;
+        self.as_mut().rust_mut().local_error = None;
+        if let Some((json, more)) = drafts {
+            let mut rust = self.as_mut().rust_mut();
+            rust.more_drafts = more;
+            let json = QString::from(json.as_str());
+            if rust.draft_headers_json != json {
+                rust.draft_headers_json = json;
+                self.as_mut().draft_headers_json_changed();
+            }
+        }
+        if !self.searching {
+            self.as_mut().open_folders(folders, number);
+        }
+        let loaded = rows.len() - kept.len();
+        let more = loaded >= limit as usize && (limit as usize) < matches.threads as usize;
+        let mut rust = self.as_mut().rust_mut();
+        rust.matches = matches.threads as usize;
+        rust.kept = kept.into_iter().collect();
+        rust.sending_threads.extend(sending);
+        // The rows of this read are the store's: none came in for a send yet.
+        rust.sending_extra.clear();
+        self.apply(rows, total, more, number);
+    }
+
+    /// The loaded rows of the store's page: not the kept ones, nor the ones a send brought in.
+    fn page_rows(&self) -> usize {
+        (self.rows.len())
+            .saturating_sub(self.kept.len())
+            .saturating_sub(self.sending_extra.len())
+    }
+
+    /// The Threads of the sends on their way, for a read; none where the list shows no sends.
+    fn sending_ids(&self) -> Vec<ThreadId> {
+        if !self.sending_shown() {
+            return Vec::new();
+        }
+        let mut ids: Vec<ThreadId> = self.sending.iter().map(|s| s.thread).collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
+    /// A search or the Drafts never shows a send on its way.
+    fn sending_shown(&self) -> bool {
+        !self.searching
+            && self.view.search.is_none()
+            && self.view.mailbox != Mailbox::Drafts
+            && self.server.local.is_none()
+    }
+
+    fn set_sending(mut self: Pin<&mut Self>, json: &QString) {
+        let sending: Vec<Sending> = match serde_json::from_str(&json.to_string()) {
+            Ok(sending) => sending,
+            Err(e) => {
+                log::warn!("the sends for the list did not read: {e}");
+                return;
+            }
+        };
+        if sending == self.sending {
+            return;
+        }
+        let ids: HashSet<String> = sending.iter().map(|s| s.message_id.clone()).collect();
+        let mut rust = self.as_mut().rust_mut();
+        rust.sending = sending;
+        rust.converged.retain(|m| ids.contains(m));
+        let unread: Vec<ThreadId> = (self.sending_ids().into_iter())
+            .filter(|id| !self.sending_threads.contains_key(id))
+            .collect();
+        let rows = self.rows.clone();
+        self.as_mut().replace_rows(rows);
+        self.as_mut().prune_checked();
+        if !unread.is_empty() {
+            self.read_sending_threads(unread);
+        }
+    }
+
+    /// Reads the Threads of new sends on their way, so their rows can show them.
+    fn read_sending_threads(self: Pin<&mut Self>, ids: Vec<ThreadId>) {
+        let view = self.view.clone();
+        let generation = self.generation;
+        // A reload that starts after this read reads these Threads too, and is newer.
+        let started = self.started;
+        let qt = self.qt_thread();
+        let s = service();
+        s.spawn(async move {
+            let pinned = pinned(s, &view).await;
+            let pinned_ids: HashSet<ThreadId> = pinned.keys().copied().collect();
+            let read = s
+                .list_read(move |store| {
+                    let query = view.query(store)?;
+                    read_sending(store, &query, &ids, &[], &pinned)
+                })
+                .await;
+            let sending = match read {
+                Ok(sending) => sending_threads(s, sending, &pinned_ids),
+                Err(e) => {
+                    log::warn!("the threads of the sends did not read: {e}");
+                    return;
+                }
+            };
+            let _ = qt.queue(move |mut model| {
+                if model.generation != generation
+                    || model.applied > started
+                    || !model.sending_shown()
+                {
+                    return;
+                }
+                model.as_mut().rust_mut().sending_threads.extend(sending);
+                let rows = model.rows.clone();
+                model.as_mut().replace_rows(rows);
+                model.prune_checked();
+            });
+        });
+    }
+
+    /// The rows as your sends on their way show them (`display::with_sending`).
+    fn with_sending(mut self: Pin<&mut Self>, rows: Vec<Row>) -> Vec<Row> {
+        let came = std::mem::take(&mut self.as_mut().rust_mut().sending_extra);
+        let rows: Vec<Row> = rows
+            .into_iter()
+            .filter(|r| !came.contains(&r.thread.id))
+            .collect();
+        if !self.sending_shown() || self.sending_threads.is_empty() {
+            return rows;
+        }
+        let s = service();
+        let accounts: HashMap<AccountId, String> = s
+            .accounts()
+            .into_iter()
+            .map(|a| (a.id, a.address))
+            .collect();
+        let (rows, came, converged) = display::with_sending(
+            rows,
+            &self.sending,
+            &self.sending_threads,
+            |id| !self.hidden.contains_key(&id),
+            |account| accounts.get(&account).cloned().unwrap_or_default(),
+            |thread, store| {
+                let mut row = rows_of(s, thread);
+                row.no_reply = store.no_reply;
+                row
+            },
+        );
+        let mut rust = self.as_mut().rust_mut();
+        rust.sending_extra = came.into_iter().collect();
+        // A Thread whose sends are over shows its store row again, now; then it needs no read.
+        let threads: HashSet<ThreadId> = rust.sending.iter().map(|s| s.thread).collect();
+        rust.sending_threads.retain(|id, _| threads.contains(id));
+        let fresh: Vec<(ThreadId, String)> = (converged.into_iter())
+            .filter(|(_, message_id)| rust.converged.insert(message_id.clone()))
+            .collect();
+        if !fresh.is_empty() {
+            // After this change of the rows: a handler may set the sends again.
+            let _ = self.qt_thread().queue(move |mut model| {
+                for (thread, message_id) in fresh {
+                    let message_id = QString::from(message_id.as_str());
+                    (model.as_mut()).sending_converged(thread.0 as f64, message_id);
+                }
+            });
+        }
+        rows
+    }
+
+    fn holding(&self) -> bool {
+        self.held_since
+            .is_some_and(|since| since.elapsed() < HOLD_CAP)
+    }
+
+    fn set_hold(mut self: Pin<&mut Self>, hold: bool) {
+        if self.hold == hold {
+            return;
+        }
+        let mut rust = self.as_mut().rust_mut();
+        rust.hold = hold;
+        rust.held_since = hold.then(Instant::now);
+        self.as_mut().hold_changed();
+        if hold {
+            let qt = self.qt_thread();
+            service().spawn(async move {
+                tokio::time::sleep(HOLD_CAP).await;
+                let _ = qt.queue(|model| model.release_held());
+            });
+        } else {
+            self.release_held();
+        }
+    }
+
+    /// The reload that waited shows, once the hold ended or passed its cap.
+    fn release_held(mut self: Pin<&mut Self>) {
+        if self.holding() {
+            return;
+        }
+        if let Some(loaded) = self.as_mut().rust_mut().held.take() {
+            self.apply_loaded(loaded);
+        }
     }
 
     fn account_changed(mut self: Pin<&mut Self>, account: AccountId) {
@@ -782,6 +1118,7 @@ impl qobject::ThreadListModel {
     /// Makes the rows equal to `new`, grouped and ordered by the view options, with few model
     /// changes (rows keep their place on screen), then publishes the groups.
     fn replace_rows(mut self: Pin<&mut Self>, new: Vec<Row>) {
+        let new = self.as_mut().with_sending(new);
         let grouping = self.grouping();
         let accounts: Vec<AccountId> = service().accounts().iter().map(|a| a.id).collect();
         let new = display::arrange(new, grouping, &accounts);
@@ -1031,7 +1368,7 @@ impl qobject::ThreadListModel {
             let row = self.as_mut().rust_mut().rows.remove(i);
             self.as_mut().end_remove_rows();
             let mut rust = self.as_mut().rust_mut();
-            if !rust.kept.remove(&id) {
+            if !rust.kept.remove(&id) && !rust.sending_extra.remove(&id) {
                 rust.matches = rust.matches.saturating_sub(1);
             }
             let clamp = |n: i32| u32::try_from(n).unwrap_or(0);
@@ -1201,6 +1538,10 @@ impl qobject::ThreadListModel {
         rust.generation += 1;
         rust.more = false;
         rust.kept.clear();
+        // What the sends' Threads look like depends on the view.
+        rust.sending_threads.clear();
+        rust.sending_extra.clear();
+        rust.held = None;
         // A new mailbox or search starts with nothing checked.
         self.clear_checked();
         true
@@ -1275,5 +1616,83 @@ mod tests {
         assert_eq!(view.folders(&store).unwrap(), [(imap, None)]);
         view.search = Some(Query::default());
         assert!(view.folders(&store).unwrap().is_empty());
+    }
+
+    /// The Thread of a send can be far down the mailbox, outside the loaded page: the read finds
+    /// its row and its Messages, so the send brings it to the top. A Thread the view does not hold
+    /// gets no row and no read of its Messages; a fired reminder keeps its Thread as new as the
+    /// reminder, as in the page.
+    #[test]
+    fn a_far_thread_of_a_send_is_read_with_its_row() {
+        use hyperbox_core::contract::model::FolderRole;
+        use hyperbox_core::contract::source::RemoteFolder;
+        let mut store = hyperbox_store::SqliteStore::in_memory().unwrap();
+        let mut account = crate::service::gmail_api_account("omar@example.org", "Work", 1);
+        account.id = store.add_account(&account).unwrap();
+        let folder = |remote: &str, role| RemoteFolder {
+            remote_id: remote.into(),
+            name: remote.into(),
+            role: Some(role),
+        };
+        let folders = store
+            .set_folders(
+                account.id,
+                &[
+                    folder("INBOX", FolderRole::Inbox),
+                    folder("TRASH", FolderRole::Trash),
+                ],
+            )
+            .unwrap();
+        for n in 0..60 {
+            let raw = format!(
+                "From: Lina Haddad <lina@example.com>\r\nSubject: Thread {n}\r\n\
+                 Date: Mon, 09 Nov 2026 10:{:02}:00 +0000\r\nMessage-ID: <m{n}@example.com>\r\n\
+                 \r\nText {n}.\r\n",
+                n
+            );
+            let (mut meta, body) =
+                hyperbox_mime::parse(raw.as_bytes(), account.id, &format!("m{n}"), None).unwrap();
+            meta.folders = vec![folders[if n == 59 { 1 } else { 0 }].id];
+            meta.provider_thread = Some(format!("t{n}"));
+            store.upsert_message(&meta, &body).unwrap();
+        }
+        let query = Query::unified_inbox();
+        let page = store
+            .threads(
+                &query,
+                Page {
+                    before: None,
+                    limit: 50,
+                },
+            )
+            .unwrap();
+        let all = store
+            .threads(
+                &Query::default(),
+                Page {
+                    before: None,
+                    limit: 100,
+                },
+            )
+            .unwrap();
+        let id_of = |subject: &str| all.iter().find(|r| r.subject == subject).unwrap().id;
+        let (far, near, trashed) = (id_of("Thread 2"), id_of("Thread 40"), id_of("Thread 59"));
+        assert!(!page.iter().any(|r| r.id == far), "outside the page");
+        let pinned = HashMap::from([(far, i64::MAX / 2)]);
+        let read = read_sending(&store, &query, &[far, near, trashed], &page, &pinned).unwrap();
+
+        let (row, messages) = &read[&far];
+        let row = row.as_ref().expect("the far Thread is in the view");
+        assert_eq!(row.subject, "Thread 2");
+        assert_eq!(row.date, i64::MAX / 2, "as new as its fired reminder");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].message_id.as_deref(), Some("m2@example.com"));
+        let (row, _) = &read[&near];
+        assert!(
+            row.as_ref() == page.iter().find(|r| r.id == near),
+            "the page's row"
+        );
+        let (row, messages) = &read[&trashed];
+        assert!(row.is_none() && messages.is_empty(), "not in the view");
     }
 }

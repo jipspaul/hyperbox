@@ -5,29 +5,38 @@
 //! Linux the unwinder steps through the signal frame; on macOS the frame pointers are walked,
 //! as the platform ABI keeps them in every function.
 
-use std::ffi::{c_int, c_void};
+#[cfg(unix)]
+use std::ffi::c_int;
+use std::ffi::c_void;
 
+#[cfg(unix)]
 #[repr(C)]
 struct UnwindContext {
     _private: [u8; 0],
 }
 
+#[cfg(unix)]
 type TraceFn = extern "C" fn(*mut UnwindContext, *mut c_void) -> c_int;
 
+#[cfg(unix)]
 unsafe extern "C" {
     fn _Unwind_Backtrace(trace: TraceFn, data: *mut c_void) -> c_int;
     fn _Unwind_GetIP(ctx: *mut UnwindContext) -> usize;
 }
 
+#[cfg(unix)]
 const URC_NO_REASON: c_int = 0;
+#[cfg(unix)]
 const URC_NORMAL_STOP: c_int = 4;
 
+#[cfg(unix)]
 struct Buf<'a> {
     frames: &'a mut [u64],
     len: usize,
 }
 
 /// The calling thread's stack into `frames`; returns how many it filled.
+#[cfg(unix)]
 #[inline(never)]
 pub(crate) fn here(frames: &mut [u64]) -> usize {
     extern "C" fn each(ctx: *mut UnwindContext, data: *mut c_void) -> c_int {
@@ -46,6 +55,29 @@ pub(crate) fn here(frames: &mut [u64]) -> usize {
     // SAFETY: the callback only writes into `buf`, which outlives the call.
     unsafe { _Unwind_Backtrace(each, (&raw mut buf).cast()) };
     buf.len
+}
+
+/// The calling thread's stack into `frames`; returns how many it filled. Windows walks each
+/// module's unwind tables (`RtlCaptureStackBackTrace`), and through the exception dispatcher
+/// into the frame that faulted.
+#[cfg(windows)]
+#[inline(never)]
+pub(crate) fn here(frames: &mut [u64]) -> usize {
+    let mut addrs = [std::ptr::null_mut::<c_void>(); crate::report::MAX_FRAMES];
+    let want = frames.len().min(addrs.len()) as u32;
+    // SAFETY: fills at most `want` entries of `addrs`; no other effect.
+    let len = unsafe {
+        windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace(
+            0,
+            want,
+            addrs.as_mut_ptr(),
+            std::ptr::null_mut(),
+        )
+    } as usize;
+    for (frame, addr) in frames.iter_mut().zip(&addrs[..len]) {
+        *frame = *addr as u64;
+    }
+    len
 }
 
 /// The stack of the thread a signal interrupted, from the handler's `ucontext` argument; the

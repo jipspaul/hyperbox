@@ -140,6 +140,42 @@ async fn each_action_is_allowed_only_where_its_box_is_on() {
 }
 
 #[tokio::test]
+async fn each_call_tells_the_host_how_it_ended() {
+    use hyperbox_mcp::CallOutcome as O;
+    let (hub, agent) = setup(Action::Read);
+    let calls = [
+        ("read_thread", json!({"thread": "thr_11"})),
+        ("read_thread", json!({"thread": "thr_12"})),
+        ("read_thread", json!({"thread": "x"})),
+        ("send_draft", json!({"draft": "drf_1"})),
+        ("rm_rf", json!({})),
+    ];
+    for (tool, a) in calls {
+        let _ = hub.call(agent, tool, args(a)).await;
+    }
+    let told: Vec<(Kind, String, O)> = hub.host.outcomes.lock().unwrap().clone();
+    let tool = |t: &str| t.to_owned();
+    assert_eq!(
+        told,
+        [
+            (Kind::Claude, tool("read_thread"), O::Ok),
+            (Kind::Claude, tool("read_thread"), O::NoAccess),
+            (Kind::Claude, tool("read_thread"), O::Refused),
+            (Kind::Claude, tool("send_draft"), O::NoAccess),
+            (Kind::Claude, tool("rm_rf"), O::NoTool),
+        ]
+    );
+    // A call that would reach other people, allowed by the table, waits for the approval card.
+    let (hub, agent) = setup(Action::Send);
+    let (tool, a) = call_for(Action::Send, 1);
+    let _ = hub.call(agent, tool, args(a)).await;
+    assert_eq!(
+        hub.host.outcomes.lock().unwrap().last().unwrap().2,
+        O::NeedsApproval
+    );
+}
+
+#[tokio::test]
 async fn events_with_guests_are_refused_for_change_and_delete() {
     for action in [Action::Change, Action::Delete] {
         let (hub, agent) = setup(action);

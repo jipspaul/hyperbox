@@ -500,6 +500,7 @@ impl Worker {
                     hyperbox_analytics::record(hyperbox_analytics::Event::Update {
                         step: hyperbox_analytics::UpdateStep::Found,
                         to_version: hyperbox_analytics::Version::parse(&found.version),
+                        stage: None,
                     });
                 }
                 self.found = Some(found.version.clone());
@@ -526,6 +527,15 @@ impl Worker {
             }
             Err(e) => {
                 log::warn!("update check failed: {e}");
+                // Once per run: an offline laptop fails at every check.
+                static TOLD: AtomicBool = AtomicBool::new(false);
+                if !TOLD.swap(true, Ordering::Relaxed) {
+                    hyperbox_analytics::record(hyperbox_analytics::Event::Update {
+                        step: hyperbox_analytics::UpdateStep::Failed,
+                        to_version: None,
+                        stage: Some(hyperbox_analytics::UpdateStage::Check),
+                    });
+                }
                 self.report(Report {
                     state: asked.then_some("failed"),
                     last_check_failed: Some(!asked),
@@ -580,6 +590,7 @@ impl Worker {
                     .found
                     .as_deref()
                     .and_then(hyperbox_analytics::Version::parse),
+                stage: Some(hyperbox_analytics::UpdateStage::Download),
             });
             self.report(Report {
                 state: Some(if self.found.is_some() && !self.install_automatically {

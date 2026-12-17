@@ -67,6 +67,9 @@ Item {
             id: frame
             readonly property alias fade: fade
             anchors.fill: parent
+            // Above every part of the stage: a part with its own z (the app rail) otherwise shows
+            // the new theme above the old frame.
+            z: 1000
             sourceItem: root
             recursive: true
             live: false

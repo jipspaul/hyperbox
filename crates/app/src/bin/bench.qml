@@ -354,6 +354,13 @@ Window {
         // kept (a frame list of hours); memory is what the soak measures.
         { name: "soak", ms: (soakOptions?.minutes ?? 120) * 60000, every: 1000, quiet: true, explicit: true,
           start: () => soak.begin(), tick: () => soak.tick(), stop: () => soak.end() },
+        // A reply that quotes a photo by `cid:` (the demo's "Venue photos", in Travel): the reader
+        // finds the part in the earlier mail of the thread. The thread and the long thread in
+        // turn; `latency` as in open-all.
+        { name: "quoted-images", ms: 8000, every: 1000, explicit: true,
+          start: () => shell.go(shell.nav.accounts[0].id, "", "Travel"),
+          tick: () => { const i = root.rowOf(root.flip ? "Venue photos" : "Q4 offsite: venue and agenda"); root.flip = !root.flip; if (i >= 0) root.select(i) },
+          stop: () => shell.go(-1, "inbox", "") },
         // The window hidden for 45 s, as in the tray or on another workspace: the app gives back
         // the caches of what does not show after 30 s (crates/app/src/memory.rs). No frames.
         { name: "background", ms: 45000, quiet: true, explicit: true,
@@ -493,6 +500,13 @@ Window {
         pending = () => shell.currentThread !== gone && shell.threads.rowOf(gone) < 0
                         && (shell.thread === null || shell.threadShown === shell.currentThread)
         shell.archive()
+    }
+    property bool flip: true
+    // The first row whose subject is `subject`, or -1.
+    function rowOf(subject) {
+        for (let i = 0; i < view.count; i++)
+            if (shell.threads.data(shell.threads.index(i, 0), 0x0100 + 2) === subject) return i
+        return -1
     }
     function longest() {
         let best = 0

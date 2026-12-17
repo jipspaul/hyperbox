@@ -10,12 +10,13 @@ use hyperbox_core::contract::source::{Action, Change, SyncCursor};
 use hyperbox_core::contract::store::Store;
 use hyperbox_core::contract::{Error, Result};
 
-use crate::Event;
 use crate::account::Worker;
+use crate::{Event, OutboxId, SyncedCopy};
 
 use crate::db::State;
 use crate::delta;
 use crate::jobs::Marker;
+use crate::outcomes::Landed;
 use crate::queue::Older;
 
 /// Changes asked for per `MailSource::sync` call.
@@ -81,6 +82,7 @@ impl Worker {
                 if saved.changed {
                     self.emit(Event::ThreadsChanged { account });
                 }
+                self.report_copies(saved.copies);
             }
         }
         let (stored, resumed, markers, known) = self
@@ -194,6 +196,7 @@ impl Worker {
                 self.signals.calendar_kick.notify_one();
             }
             report_arrivals(&self.events, account, saved.arrivals);
+            self.report_copies(saved.copies);
             if let Some(messages) = saved.progress {
                 self.emit(Event::SyncProgress {
                     account,
@@ -478,7 +481,7 @@ impl Worker {
                 .map_err(|e| Error::Storage(format!("a parse task stopped: {e}")))?;
         let check_history = from.is_none() && replacement.is_none() && current.is_some();
         let events = self.events.clone();
-        let changed = self
+        let (changed, copies) = self
             .db
             .call(move |s| {
                 // A folder switch may cancel the IDLE observer while this blocking write runs.
@@ -486,12 +489,13 @@ impl Worker {
                 let _guard = guard;
                 let saved = save_folder(s, account, steps, current.is_none(), replacement)?;
                 report_arrivals(&events, account, saved.arrivals);
-                Ok(saved.changed)
+                Ok((saved.changed, saved.copies))
             })
             .await?;
         if changed {
             self.emit(Event::ThreadsChanged { account });
         }
+        self.report_copies(copies);
         // Gmail membership removals arrive through history. Catch them on warm opens as well.
         if check_history && self.state() == Some(crate::AccountState::Idle) {
             self.signals.wake.notify_one();
@@ -553,6 +557,7 @@ impl Worker {
         if saved.changed {
             self.emit(Event::ThreadsChanged { account });
         }
+        self.report_copies(saved.copies);
         Ok(Some(more))
     }
 
@@ -654,14 +659,17 @@ impl Worker {
             limit,
             more,
         };
-        let (changed, hits) = self
+        let (changed, copies, hits) = self
             .db
             .call(move |s| {
                 let _guard = guard;
-                let changed = if !parsed.steps.is_empty() || page.identity_state.is_some() {
-                    save_folder(s, account, parsed, current.is_none(), page.identity_state)?.changed
+                let (changed, copies) = if !parsed.steps.is_empty() || page.identity_state.is_some()
+                {
+                    let saved =
+                        save_folder(s, account, parsed, current.is_none(), page.identity_state)?;
+                    (saved.changed, saved.copies)
                 } else {
-                    false
+                    (false, Vec::new())
                 };
                 // A foreground search can see mail outside an active backfill's window.
                 // Reused hits carry no summary step but still belong to the account.
@@ -671,12 +679,13 @@ impl Worker {
                 }
                 let hits = s.store.threads_for_remote(account, &result.remote_ids)?;
                 s.store.save_search(account, &key, &result)?;
-                Ok((changed, hits))
+                Ok((changed, copies, hits))
             })
             .await?;
         if changed {
             self.emit(Event::ThreadsChanged { account });
         }
+        self.report_copies(copies);
         Ok((hits, more))
     }
 
@@ -709,6 +718,20 @@ fn report_arrivals(
 ) {
     if !messages.is_empty() {
         let _ = events.send(Event::NewMail { account, messages });
+    }
+}
+
+impl Worker {
+    /// After the store call of a page: the server's copies of sent Messages that it saved.
+    fn report_copies(&self, copies: Vec<(OutboxId, SyncedCopy)>) {
+        for (outbox, copy) in copies {
+            self.emit(Event::SentCopy {
+                account: self.account,
+                outbox,
+                message: copy.message,
+                thread: copy.thread,
+            });
+        }
     }
 }
 
@@ -886,6 +909,8 @@ struct Saved {
     progress: Option<u64>,
     /// An invitation queued a change of the account's calendar.
     calendar: bool,
+    /// The server's copies of Messages this run sent, by Outbox row (`copies`).
+    copies: Vec<(OutboxId, SyncedCopy)>,
 }
 
 /// Saves one page in order, new Messages in batches, then the cursor (after its batch:
@@ -934,6 +959,13 @@ fn save(
         .iter()
         .find(|f| f.role == Some(FolderRole::Sent))
         .map(|f| f.id);
+    let drafts = folder_list
+        .iter()
+        .find(|f| f.role == Some(FolderRole::Drafts))
+        .map(|f| f.id);
+    // Only an Account that sent Messages in the last day looks for their copies.
+    let sought = s.queue.outcomes.looks_for(account);
+    let mut landed: Vec<MessageId> = Vec::new();
     let ids: HashMap<String, FolderId> = folder_list
         .into_iter()
         .map(|f| (f.remote_id, f.id))
@@ -964,6 +996,11 @@ fn save(
             let ids = store.upsert_messages(batch)?;
             let count = batch.len() as u64;
             for ((meta, _), id) in batch.drain(..).zip(ids) {
+                if sought.as_ref().is_some_and(|sought| {
+                    sought.wants(meta.message_id.as_deref(), meta.in_reply_to.as_deref())
+                }) {
+                    landed.push(id);
+                }
                 if let Some(received) = candidates.remove(&meta.remote_id)
                     && inbox.is_some_and(|folder| meta.folders.contains(&folder))
                     && !meta.flags.seen
@@ -1001,6 +1038,7 @@ fn save(
                     });
                 }
                 let body = crate::sent_bodies::fill(&s.queue.conn, account, sent, &mut meta, body)?;
+                crate::sent_bodies::apply_parts(&s.queue.conn, account, sent, &mut meta, &body)?;
                 batch.push((meta, body));
                 continue;
             }
@@ -1049,6 +1087,7 @@ fn save(
     }
     count += upsert(store, &mut batch)?;
     saved.changed |= count > 0;
+    saved.copies = copies(s, account, landed, sent, drafts);
     for (remote, kind) in observed {
         s.queue.observed(account, &remote, kind)?;
     }
@@ -1074,6 +1113,66 @@ fn save(
     }
     s.store.set_cursor(account, cursor)?;
     Ok(saved)
+}
+
+/// Names the server's copy of each Message the Account sent among `landed`, the Messages a page
+/// saved, as the store has them once the whole page is in. Only reads the store: a read that
+/// fails is logged and costs only that name.
+fn copies(
+    s: &mut State,
+    account: AccountId,
+    mut landed: Vec<MessageId>,
+    sent: Option<FolderId>,
+    drafts: Option<FolderId>,
+) -> Vec<(OutboxId, SyncedCopy)> {
+    if landed.is_empty() {
+        return Vec::new();
+    }
+    landed.sort();
+    landed.dedup();
+    let State { store, queue } = s;
+    let found: Vec<Landed> = landed
+        .into_iter()
+        .filter_map(|id| match store.message(id) {
+            Ok((thread, meta, body)) => Some(Landed {
+                id,
+                thread,
+                draft: meta.flags.draft || drafts.is_some_and(|f| meta.folders.contains(&f)),
+                in_sent: sent.is_some_and(|f| meta.folders.contains(&f)),
+                message_id: meta.message_id,
+                in_reply_to: meta.in_reply_to,
+                from: meta.from.email,
+                subject: meta.subject,
+                date: meta.date,
+                body_missing: body.missing,
+            }),
+            // A later change of the page deleted it.
+            Err(Error::NotFound(_)) => None,
+            Err(e) => {
+                log::warn!("account {}: a saved message did not read: {e}", account.0);
+                None
+            }
+        })
+        .collect();
+    let mut own: Option<HashSet<String>> = None;
+    queue.outcomes.note_copies(account, &found, |address| {
+        own.get_or_insert_with(|| own_addresses(store.as_ref(), account))
+            .contains(&address.to_lowercase())
+    })
+}
+
+/// The Account's address and identities, in lower case.
+fn own_addresses(store: &dyn Store, account: AccountId) -> HashSet<String> {
+    match crate::local::account(store, account) {
+        Ok(record) => std::iter::once(record.address)
+            .chain(record.identities.into_iter().map(|i| i.address.email))
+            .map(|a| a.to_lowercase())
+            .collect(),
+        Err(e) => {
+            log::warn!("account {}: its addresses did not read: {e}", account.0);
+            HashSet::new()
+        }
+    }
 }
 
 /// Deletes these stored Messages, except the ones that got a job since the list was made.

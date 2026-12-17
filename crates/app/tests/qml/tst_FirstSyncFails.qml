@@ -26,6 +26,7 @@ Item {
     AddAccount {
         id: flow
         anchors.fill: parent
+        googleSignIn: true
         syncWaitMax: 600000
         onAdded: name => test.added = test.added.concat([name])
     }

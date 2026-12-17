@@ -1,9 +1,11 @@
 //! `Composer` (QML singleton): new messages, replies and forwards into the Outbox. It
-//! reads the original Message from the store, builds the Draft (`compose`), hands it to the sync
-//! engine (undo window), takes it back on Undo, and shows the Outbox as JSON with its events.
+//! reads the original Message (`original`: a stored one, or the person's own while it leaves),
+//! builds the Draft (`compose`), hands it to the sync engine with its undo window, takes it back
+//! on Undo, and shows the Outbox and how its Messages left as JSON, with its events.
 
 mod draft_files;
-pub(crate) mod drafts;
+pub mod drafts;
+pub mod original;
 mod original_files;
 mod people;
 
@@ -21,9 +23,15 @@ pub mod qobject {
         #[qobject]
         #[qml_element]
         #[qml_singleton]
-        // The Outbox, by send time: `[{ id, account, subject, to, sendAt, state, reason,
-        // scheduled, cancelOnReply }]` with state queued | sending | failed.
+        // The Outbox, by send time: `[{ id, account, messageId, reply, subject, to, sendAt,
+        // sendAtMs, undoWindow, heldMs, sentDate, state, reason, failure, scheduled,
+        // cancelOnReply }]` with state queued | sending | failed (`outbox::OutboxView`).
         #[qproperty(QString, outbox_json, READ, NOTIFY, cxx_name = "outboxJson")]
+        // How the Outbox Messages of this run left the Outbox, oldest first: `[{ id, account,
+        // messageId, how, atMs, date, copy }]` with how sent | undone (`outbox::OutcomeView`).
+        // It changes first, from the same read as `outboxJson`, so a row never seems gone
+        // without its outcome.
+        #[qproperty(QString, outbox_done_json, READ, NOTIFY, cxx_name = "outboxDoneJson")]
         #[qproperty(QString, drafts_json, READ, NOTIFY, cxx_name = "draftsJson")]
         #[qproperty(QString, owned_drafts_json, READ, NOTIFY, cxx_name = "ownedDraftsJson")]
         type Composer = super::ComposerRust;
@@ -54,6 +62,16 @@ pub mod qobject {
             revision: i32,
             files: QString,
             notice: QString,
+        );
+        /// A dropped folder on its way into the draft: the zip's name, and the share zipped.
+        #[qsignal]
+        #[cxx_name = "draftFileProgress"]
+        fn draft_file_progress(
+            self: Pin<&mut Composer>,
+            draft: QString,
+            file: QString,
+            name: QString,
+            progress: i32,
         );
         #[qsignal]
         #[cxx_name = "draftFailed"]
@@ -115,9 +133,10 @@ pub mod qobject {
         #[cxx_name = "messageAttached"]
         fn message_attached(self: Pin<&mut Composer>, message: f64, json: QString, error: QString);
         /// The send with `key` is in the Outbox as `outbox`; `offline`: its Account is offline,
-        /// so it waits for the network.
+        /// so it waits for the network; `send_at_ms`: when it leaves (Unix ms) at the end of its
+        /// undo window, -1 when it waits for none (a scheduled send, one that already left).
         #[qsignal]
-        fn sent(self: Pin<&mut Composer>, key: i32, outbox: f64, offline: bool);
+        fn sent(self: Pin<&mut Composer>, key: i32, outbox: f64, offline: bool, send_at_ms: f64);
         /// The send with `key` did not reach the Outbox; `text` is for people.
         #[qsignal]
         fn refused(self: Pin<&mut Composer>, key: i32, text: QString);
@@ -161,8 +180,9 @@ pub mod qobject {
         fn set_undo_held(self: &Composer, outbox: f64, held: bool);
 
         /// Opens a composition: `kind` is new | reply | replyAll | forward, `message` the
-        /// Message it answers or forwards (-1 for new). Answers with `started`, and reads a
-        /// change to the people for `suggest` that waits.
+        /// Message it answers or forwards (-1 for new; a pending id names the person's own
+        /// Message while it leaves, `original`). Answers with `started`, and reads a change to
+        /// the people for `suggest` that waits.
         #[qinvokable]
         fn start(self: &Composer, kind: &QString, message: f64);
         /// The quote that a reply (`kind` reply or replyAll) or a forward of `message` puts in its
@@ -182,7 +202,8 @@ pub mod qobject {
         #[cxx_name = "fillSnippet"]
         fn fill_snippet(self: &Composer, text: &QString, values: &QString, html: bool) -> QString;
         /// Forward as attachment: downloads `message` and makes it a `.eml` file for a new
-        /// message. Answers with `messageAttached`.
+        /// message; a pending Message has a file on the server only once the sync named its copy.
+        /// Answers with `messageAttached`.
         #[qinvokable]
         #[cxx_name = "attachMessage"]
         fn attach_message(self: &Composer, message: f64);
@@ -271,20 +292,22 @@ pub mod qobject {
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use cxx_qt::{CxxQtThread, CxxQtType, Threading};
 use cxx_qt_lib::{QDateTime, QString, QTimeZone};
-use hyperbox_core::contract::Error;
 use hyperbox_core::contract::model::{AccountId, MessageId, SubmitBackend, Timestamp};
-use hyperbox_sync::{AccountState, Event, OutboxId, OutboxState, RepliedFirst, Watch};
+use hyperbox_core::contract::{Error, Result};
+use hyperbox_sync::{AccountState, Engine, Event, OutboxId, OutboxState, RepliedFirst, Watch};
 use serde::Serialize;
 use serde_json::json;
 use tokio::sync::{Notify, broadcast::error::RecvError, mpsc};
 
 use crate::compose::rich::Rich;
 use crate::compose::{Contacts, Kind, Recipient, Request, Start, sender};
-use crate::outbox::{OutboxBody, OutboxView};
+use crate::outbox::{OutboxBody, OutboxView, OutcomeView};
 use crate::service::{Service, service};
+use original::Named;
 
 /// Suggestions shown under To.
 const SUGGESTIONS: usize = 6;
@@ -293,6 +316,7 @@ const SEARCH_PEOPLE: usize = 5;
 
 pub struct ComposerRust {
     outbox_json: QString,
+    outbox_done_json: QString,
     drafts_json: QString,
     owned_drafts_json: QString,
     contacts: Arc<Contacts>,
@@ -305,6 +329,7 @@ impl Default for ComposerRust {
     fn default() -> Self {
         Self {
             outbox_json: QString::from("[]"),
+            outbox_done_json: QString::from("[]"),
             drafts_json: QString::from("[]"),
             owned_drafts_json: QString::from("[]"),
             contacts: Arc::default(),
@@ -334,10 +359,13 @@ enum OutboxAction {
     Send(i32, String),
 }
 
+/// `reread` asks the Outbox loop for a new read after an action that changes the Outbox with no
+/// event.
 async fn run_outbox_actions(
     s: &Service,
     qt: CxxQtThread<qobject::Composer>,
     mut actions: mpsc::UnboundedReceiver<OutboxAction>,
+    reread: Arc<Notify>,
 ) {
     let mut editors = drafts::Worker::default();
     drafts::refresh(s, &qt).await;
@@ -380,14 +408,14 @@ async fn run_outbox_actions(
                 };
                 drafts::refresh(s, &qt).await;
                 qt.queue(move |composer| match result {
-                    Ok((id, offline)) => composer.sent(key, id.0 as f64, offline),
+                    Ok(queued) => {
+                        composer.sent(key, queued.id.0 as f64, queued.offline, queued.send_at_ms)
+                    }
                     Err(e) => composer.refused(key, QString::from(e.to_string().as_str())),
                 })
             }
             OutboxAction::Hold(id, held) => {
-                if let Err(e) = s.engine.set_undo_held(id, held).await {
-                    log::warn!("could not change the undo window: {e}");
-                }
+                hold(&s.engine, &reread, id, held).await;
                 continue;
             }
             OutboxAction::Undo(id) => {
@@ -418,6 +446,10 @@ async fn run_outbox_actions(
             }
             OutboxAction::SendWaiting => {
                 let result = s.engine.send_all_queued_now().await;
+                if result.is_ok() {
+                    // It ended the undo windows and their holds, with no event.
+                    reread.notify_one();
+                }
                 qt.queue(move |composer| match result {
                     Ok(()) => composer.sent_now(),
                     Err(e) => {
@@ -454,13 +486,67 @@ async fn back_to_drafts(s: &Service, qt: &CxxQtThread<qobject::Composer>, replie
     }
 }
 
-/// What a send watches for (`Watch`), from the composer's JSON: `remindAt` (Unix seconds) and
-/// `cancelOnReply`.
+/// What a send asks besides its composition (`Request`), from the composer's JSON.
 #[derive(serde::Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
-struct SendWatch {
+struct SendOptions {
+    /// What it watches for (`Watch`): `remindAt` (Unix seconds) and `cancelOnReply`.
     remind_at: Option<Timestamp>,
     cancel_on_reply: bool,
+    /// Its undo window (ms): the setting plus the composer's fold, 0 with Undo send off. None
+    /// takes the setting.
+    undo_ms: Option<f64>,
+    /// What a reply answers when its original is a pending Message that is gone: the Message
+    /// that one answered. A forward never falls back (`original::for_send`).
+    fallback_message: Option<i64>,
+}
+
+/// A send that reached the Outbox.
+struct Queued {
+    id: OutboxId,
+    /// Its Account is offline: it waits for the network.
+    offline: bool,
+    /// When it leaves (Unix ms) at the end of its undo window; -1 when it waits for none.
+    send_at_ms: f64,
+}
+
+/// The Outbox as QML reads it, from one engine read: how this run's Messages left the Outbox
+/// (`outboxDoneJson`) and the rows (`outboxJson`). A Message is in the one or the other, also
+/// between the events that tell of it. No part changes with time: reads of an Outbox that did not
+/// change are equal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutboxJson {
+    pub done: String,
+    pub rows: String,
+    /// The Accounts with a sent Message whose server copy has no body yet: a body that
+    /// downloads changes `done` and sends no Outbox event.
+    pub copies_loading: Vec<AccountId>,
+}
+
+impl OutboxJson {
+    pub async fn read(engine: &Engine) -> Result<Self> {
+        let (rows, outcomes) = engine.outbox_snapshot().await?;
+        let mut copies_loading: Vec<AccountId> = (outcomes.iter())
+            .filter(|o| o.copy.is_some_and(|c| c.body_missing))
+            .map(|o| o.account)
+            .collect();
+        copies_loading.sort();
+        copies_loading.dedup();
+        Ok(Self {
+            done: to_json(&outcomes.iter().map(OutcomeView::new).collect::<Vec<_>>()),
+            rows: to_json(&rows.iter().map(OutboxView::new).collect::<Vec<_>>()),
+            copies_loading,
+        })
+    }
+}
+
+/// Holds or resumes the undo window of `id` with its countdown, then asks for a new read of the
+/// Outbox (`reread`): a hold changes the rows (`heldMs`, `sendAtMs`) and sends no event.
+pub async fn hold(engine: &Engine, reread: &Notify, id: OutboxId, held: bool) {
+    if let Err(e) = engine.set_undo_held(id, held).await {
+        log::warn!("could not change the undo window: {e}");
+    }
+    reread.notify_one();
 }
 
 /// An undo or a retry that came too late, for people.
@@ -486,28 +572,40 @@ impl cxx_qt::Initialize for qobject::Composer {
     fn initialize(mut self: Pin<&mut Self>) {
         let (tx, rx) = mpsc::unbounded_channel();
         self.as_mut().rust_mut().outbox_actions = Some(tx.clone());
-        service().spawn(run_outbox_actions(service(), self.qt_thread(), rx));
+        let reread = Arc::new(Notify::new());
+        service().spawn(run_outbox_actions(
+            service(),
+            self.qt_thread(),
+            rx,
+            Arc::clone(&reread),
+        ));
         let wake = Arc::clone(&self.people_wake);
         service().spawn(people::run(service(), self.qt_thread(), wake));
         let qt = self.qt_thread();
         let s = service();
         let mut events = s.engine.events();
         s.spawn(async move {
-            // The Outbox from an earlier run, then again after every Outbox change.
+            // The Outbox from an earlier run, then again after every Outbox change: an event, a
+            // hold, the server's copy of a sent Message or its body, or events that were missed
+            // (`Lagged`).
             let mut event: Option<(OutboxId, OutboxState)> = None;
             loop {
-                let snapshot = match s.engine.outbox().await {
-                    Ok(items) => Some(to_json(
-                        &items.iter().map(OutboxView::new).collect::<Vec<_>>(),
-                    )),
+                let json = match OutboxJson::read(&s.engine).await {
+                    Ok(json) => Some(json),
                     Err(e) => {
                         log::warn!("the outbox did not load: {e}");
                         None
                     }
                 };
+                let loading = json
+                    .as_ref()
+                    .map(|json| json.copies_loading.clone())
+                    .unwrap_or_default();
                 let sent = qt.queue(move |mut composer| {
-                    if let Some(json) = snapshot {
-                        composer.as_mut().set_outbox(json);
+                    if let Some(json) = json {
+                        // The outcomes first: QML never reads a row gone without its outcome.
+                        composer.as_mut().set_outbox_done(json.done);
+                        composer.as_mut().set_outbox(json.rows);
                     }
                     if let Some((id, OutboxState::Sent)) = event {
                         composer.delivered(id.0 as f64);
@@ -517,22 +615,29 @@ impl cxx_qt::Initialize for qobject::Composer {
                     return;
                 }
                 event = loop {
-                    match events.recv().await {
-                        Ok(Event::Outbox { id, state, .. }) => break Some((id, state)),
-                        Ok(Event::DraftsChanged { .. }) => {
-                            let _ = tx.send(OutboxAction::RefreshDrafts);
-                            continue;
-                        }
-                        Ok(Event::RepliedFirst(replied)) => {
-                            let _ = tx.send(OutboxAction::RepliedFirst(replied));
-                            continue;
-                        }
-                        Err(RecvError::Lagged(_)) => {
-                            let _ = tx.send(OutboxAction::RefreshDrafts);
-                            break None;
-                        }
-                        Ok(_) => continue,
-                        Err(RecvError::Closed) => return,
+                    tokio::select! {
+                        // An event first: a read for a `Sent` event also says it was delivered.
+                        biased;
+                        received = events.recv() => match received {
+                            Ok(Event::Outbox { id, state, .. }) => break Some((id, state)),
+                            Ok(Event::SentCopy { .. }) => break None,
+                            Ok(Event::ThreadsChanged { account }) if loading.contains(&account) => {
+                                break None;
+                            }
+                            Ok(Event::DraftsChanged { .. }) => {
+                                let _ = tx.send(OutboxAction::RefreshDrafts);
+                            }
+                            Ok(Event::RepliedFirst(replied)) => {
+                                let _ = tx.send(OutboxAction::RepliedFirst(replied));
+                            }
+                            Err(RecvError::Lagged(_)) => {
+                                let _ = tx.send(OutboxAction::RefreshDrafts);
+                                break None;
+                            }
+                            Ok(_) => {}
+                            Err(RecvError::Closed) => return,
+                        },
+                        () = reread.notified() => break None,
                     }
                 };
             }
@@ -563,6 +668,14 @@ impl qobject::Composer {
         }
     }
 
+    fn set_outbox_done(mut self: Pin<&mut Self>, json: String) {
+        let json = QString::from(json.as_str());
+        if self.outbox_done_json != json {
+            self.as_mut().rust_mut().outbox_done_json = json;
+            self.outbox_done_json_changed();
+        }
+    }
+
     fn start(&self, kind: &QString, message: f64) {
         self.people_wake.notify_waiters();
         let kind = Kind::parse(&kind.to_string());
@@ -570,17 +683,14 @@ impl qobject::Composer {
         let s = service();
         s.spawn(async move {
             let own = own_addresses(s);
-            let original = match (kind, message >= 0.0) {
+            let original = match (kind, Named::of(message)) {
                 (Some(Kind::New), _) => Ok(None),
-                (Some(_), true) => s
-                    .engine
-                    .read(move |store| store.message(MessageId(message as i64)))
-                    .await
-                    .map(Some),
+                (Some(_), Some(named)) => original::original(&s.engine, named).await.map(Some),
                 _ => Err(Error::Invalid("Nothing to reply to.".into())),
             };
             let start = original.as_ref().map(|original| match (kind, original) {
-                (Some(kind), Some((_, meta, _))) => {
+                (Some(kind), Some(original)) => {
+                    let meta = &original.meta;
                     let own: Vec<&str> = own.iter().map(String::as_str).collect();
                     let from = s
                         .account(meta.account)
@@ -603,11 +713,24 @@ impl qobject::Composer {
             if queued.is_err() {
                 return;
             }
-            if let Ok(Some((_, meta, body))) = &original
-                && !meta.attachments.is_empty()
+            if let Ok(Some(original)) = &original
+                && !original.meta.attachments.is_empty()
             {
-                let (json, error) = match original_files::read(s, meta, body).await {
+                let (json, error) = match original_files::read(s, original).await {
                     Ok(files) => (to_json(&files), String::new()),
+                    // A pending Message that left the Outbox before the sync named its copy: its
+                    // files are only on the server now. A reply carries none of them unless its
+                    // quote shows an image.
+                    Err(Error::NotFound(_)) if original.preview.is_some() => {
+                        let error = if kind.is_some_and(Kind::is_reply)
+                            && !original.meta.attachments.iter().any(|a| a.inline)
+                        {
+                            String::new()
+                        } else {
+                            "Hyperbox can add its files once the message is in Sent".to_string()
+                        };
+                        ("[]".to_string(), error)
+                    }
                     Err(e) => (
                         "[]".to_string(),
                         format!("The original’s files did not load: {e}"),
@@ -626,19 +749,17 @@ impl qobject::Composer {
         let qt = self.qt_thread();
         let s = service();
         s.spawn(async move {
-            let quote = match Kind::parse(&name) {
-                Some(kind @ (Kind::Reply | Kind::ReplyAll | Kind::ReplyList | Kind::Forward))
-                    if message >= 0.0 =>
-                {
-                    s.engine
-                        .read(move |store| store.message(MessageId(message as i64)))
-                        .await
-                        .map_err(|e| log::warn!("the quote did not load: {e}"))
-                        .ok()
-                        .and_then(|(_, meta, body)| {
-                            crate::compose::quote(kind, &meta, &body, local_offset(meta.date))
-                        })
-                }
+            let quote = match (Kind::parse(&name), Named::of(message)) {
+                (
+                    Some(kind @ (Kind::Reply | Kind::ReplyAll | Kind::ReplyList | Kind::Forward)),
+                    Some(named),
+                ) => original::original(&s.engine, named)
+                    .await
+                    .map_err(|e| log::warn!("the quote did not load: {e}"))
+                    .ok()
+                    .and_then(|o| {
+                        crate::compose::quote(kind, &o.meta, &o.body, local_offset(o.meta.date))
+                    }),
                 _ => None,
             };
             let (html, text) =
@@ -659,17 +780,19 @@ impl qobject::Composer {
         let qt = self.qt_thread();
         let s = service();
         s.spawn(async move {
-            let quote = match message >= 0.0 {
-                true => s
-                    .engine
-                    .read(move |store| store.message(MessageId(message as i64)))
+            let quote = match Named::of(message) {
+                Some(named) => original::original(&s.engine, named)
                     .await
                     .map_err(|e| log::warn!("the selection quote did not load: {e}"))
                     .ok()
-                    .and_then(|(_, meta, _)| {
-                        crate::compose::selection_quote(&meta, &selected, local_offset(meta.date))
+                    .and_then(|o| {
+                        crate::compose::selection_quote(
+                            &o.meta,
+                            &selected,
+                            local_offset(o.meta.date),
+                        )
                     }),
-                false => None,
+                None => None,
             };
             let (html, text) =
                 quote.map_or_else(Default::default, |rich| (rich.editor_html(), rich.text()));
@@ -695,25 +818,33 @@ impl qobject::Composer {
         let s = service();
         s.spawn(async move {
             let result = async {
-                let (_, meta, _) = s
-                    .engine
-                    .read(move |store| store.message(MessageId(message as i64)))
-                    .await?;
-                let file = original_files::message_file(s, &meta).await?;
+                let named = Named::of(message)
+                    .ok_or_else(|| Error::NotFound("no message to attach".into()))?;
+                let original = original::original(&s.engine, named).await?;
+                // A pending Message has no file on the server until its copy is known.
+                if original.preview.is_some() {
+                    return Ok(None);
+                }
+                let meta = &original.meta;
+                let file = original_files::message_file(s, meta).await?;
                 let from = s
                     .account(meta.account)
-                    .map(|a| sender::reply_from(&a, &meta))
+                    .map(|a| sender::reply_from(&a, meta))
                     .unwrap_or_default();
-                Ok::<_, Error>(json!({
+                Ok::<_, Error>(Some(json!({
                     "account": meta.account.0,
                     "from": from,
                     "subject": crate::compose::forward_subject(&meta.subject),
                     "file": file,
-                }))
+                })))
             }
             .await;
             let (json, error) = match result {
-                Ok(value) => (value.to_string(), String::new()),
+                Ok(Some(value)) => (value.to_string(), String::new()),
+                Ok(None) => (
+                    String::new(),
+                    "Hyperbox can attach it once it is in Sent".to_string(),
+                ),
                 Err(e) => {
                     log::warn!("forward as attachment: {e}");
                     let text = match e {
@@ -860,10 +991,7 @@ impl qobject::Composer {
     }
 }
 
-async fn send_composition(
-    s: &Service,
-    json: &str,
-) -> hyperbox_core::contract::Result<(OutboxId, bool)> {
+async fn send_composition(s: &Service, json: &str) -> Result<Queued> {
     let state: serde_json::Value = serde_json::from_str(json)
         .map_err(|_| Error::Invalid("Could not read the draft.".into()))?;
     let key = state
@@ -885,46 +1013,67 @@ async fn send_composition(
             }
         }
     }
-    let watch: SendWatch = serde_json::from_value(state.clone()).unwrap_or_default();
+    let options: SendOptions = serde_json::from_value(state.clone()).unwrap_or_else(|e| {
+        log::warn!("the send options did not read: {e}");
+        SendOptions::default()
+    });
     let request: Request = serde_json::from_value(state)
         .map_err(|_| Error::Invalid("Could not read the draft.".into()))?;
     let account = AccountId(request.account);
     let Some(record) = s.account(account) else {
         return Err(Error::Invalid("Choose an account to send from.".into()));
     };
-    let message = (request.message >= 0).then_some(MessageId(request.message));
-    let original = match message {
-        Some(id) => Some(s.engine.read(move |store| store.message(id)).await?),
-        None => None,
-    };
+    let original = original::for_send(
+        &s.engine,
+        request.kind,
+        Named::of(request.message as f64),
+        options
+            .fallback_message
+            .filter(|&id| id >= 0)
+            .map(MessageId),
+    )
+    .await?;
     let offset = original
         .as_ref()
-        .map_or(0, |(_, meta, _)| local_offset(meta.date));
+        .map_or(0, |original| local_offset(original.meta.date));
     let mut draft = request
-        .draft(original.as_ref().map(|(_, m, b)| (m, b)), offset)
+        .draft(original.as_ref().map(|o| (&o.meta, &o.body)), offset)
         .map_err(Error::Invalid)?;
     draft.from = Some(sender::from(&record, request.from.as_deref()));
-    // A reply keeps its provider thread and marks the original answered; a reply
+    // A reply keeps its provider thread and marks the Message it answers; a reply
     // from another Account is a new Message to the same people.
     let reply = original
-        .filter(|(_, meta, _)| request.kind.is_reply() && meta.account == account)
-        .map(|(_, meta, _)| meta.id);
+        .filter(|o| request.kind.is_reply() && o.meta.account == account)
+        .and_then(|o| o.answers);
     let watch = Watch {
-        remind_at: watch.remind_at,
-        cancel_on_reply: watch.cancel_on_reply,
+        remind_at: options.remind_at,
+        cancel_on_reply: options.cancel_on_reply,
     };
+    // `as` gives 0 for a negative window: it sends at once.
+    let undo = options.undo_ms.map(|ms| Duration::from_millis(ms as u64));
     let id = if let Some(key) = key {
         s.engine
-            .send_editor(key, account, draft, reply, request.at, watch)
+            .send_editor(key, account, draft, reply, request.at, watch, undo)
             .await?
     } else {
         s.engine
-            .send_watched(account, draft, reply, request.at, watch)
+            .send_watched(account, draft, reply, request.at, watch, undo)
             .await?
     };
     let offline = matches!(
         s.engine.account_state(account),
         Some(AccountState::Offline(_))
     );
-    Ok((id, offline))
+    let send_at_ms = match s.engine.outbox_deadline(id).await {
+        Ok(deadline) => deadline.map_or(-1.0, |(at, _)| at as f64),
+        Err(e) => {
+            log::warn!("the send time of outbox message {} did not load: {e}", id.0);
+            -1.0
+        }
+    };
+    Ok(Queued {
+        id,
+        offline,
+        send_at_ms,
+    })
 }

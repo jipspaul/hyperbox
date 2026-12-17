@@ -191,7 +191,7 @@ FocusScope {
             eventEditor.item.restoreFields(draft.fields)
         }
     }
-    function openShortcuts() { if (activePage) commands.openShortcuts() }
+    function openShortcuts(via) { if (activePage) commands.openShortcuts(via) }
     // What Calendar gives the window's command palette, and when Ctrl K may open it.
     readonly property var commandSources: commands.sources
     readonly property bool paletteKeys: calendarKeys || activePage && bookingView !== "" && !workspaceMenuOpen

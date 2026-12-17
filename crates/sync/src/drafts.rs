@@ -887,6 +887,9 @@ impl Engine {
         }).await
     }
 
+    /// Sends the saved editor `key` as [`Engine::send_watched`] does; the editor stays with the
+    /// Outbox Message until it leaves or is taken back ([`Engine::undo_editor`]).
+    #[allow(clippy::too_many_arguments)]
     pub async fn send_editor(
         &self,
         key: String,
@@ -895,6 +898,7 @@ impl Engine {
         reply: Option<MessageId>,
         at: Option<i64>,
         watch: crate::Watch,
+        undo: Option<std::time::Duration>,
     ) -> Result<OutboxId> {
         let lookup = key.clone();
         let (draft, revision) = self
@@ -920,8 +924,16 @@ impl Engine {
                 Ok((draft, revision))
             })
             .await?;
-        self.queue_send(account, draft, reply, at, Some((key, revision)), watch)
-            .await
+        self.queue_send(
+            account,
+            draft,
+            reply,
+            at,
+            Some((key, revision)),
+            watch,
+            undo,
+        )
+        .await
     }
 
     /// Restore the editor in the same transaction that removes its Outbox row. An older row

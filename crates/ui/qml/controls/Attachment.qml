@@ -193,7 +193,7 @@ T.Control {
             Layout.maximumWidth: Math.ceil(implicitWidth)
             style: Theme.text.caption
             elide: Text.ElideRight
-            text: root.name
+            text: Format.fileName(root.name)
         }
         Label {
             id: label

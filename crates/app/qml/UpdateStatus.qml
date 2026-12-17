@@ -102,6 +102,13 @@ RowLayout {
     // What shows now; it follows `view` through the out-then-in change.
     property var shown: view
     property bool _ready: false
+    // What a running change shows after its fade out, and where the focus goes then. They are on
+    // the row, not on the animations: Qt 6.12.0 can lose the declared properties of a non-visual
+    // object that was made during a garbage collection (QTBUG-152364); an item keeps its own.
+    property var _changeNext
+    property var _captionNext
+    property bool _focusWasIn: false
+    property bool _focusOnStatus: false
     Component.onCompleted: { shown = view; _ready = true }
     onViewChanged: {
         if (!_ready) return
@@ -115,41 +122,37 @@ RowLayout {
         // A progress report: a fade on each one made the caption blink. During a fade, the fade
         // shows the newest amount.
         if (same && next.slot === "bar" && old.paused === next.paused) {
-            if (change.running) change.next = next
-            else if (captionChange.running) captionChange.next = next
+            if (change.running) _changeNext = next
+            else if (captionChange.running) _captionNext = next
             else shown = next
             return
         }
         if (same) {
-            captionChange.next = next
+            _captionNext = next
             captionChange.restart()
             return
         }
-        change.next = next
-        change.focusWasIn = focusWasIn && old.slot !== next.slot
-        change.focusOnStatus = focusOnStatus
+        _changeNext = next
+        _focusWasIn = focusWasIn && old.slot !== next.slot
+        _focusOnStatus = focusOnStatus
         change.restart()
     }
 
     SequentialAnimation {
         id: change
-        property var next
-        property bool focusWasIn: false
-        property bool focusOnStatus: false
         NumberAnimation { target: root; property: "contentOpacity"; to: 0; duration: Theme.duration.exit; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.easing.exit }
         ScriptAction {
             script: {
-                root.shown = change.next
-                if (change.focusWasIn || change.focusOnStatus) Qt.callLater(root.moveFocus, change.focusOnStatus)
+                root.shown = root._changeNext
+                if (root._focusWasIn || root._focusOnStatus) Qt.callLater(root.moveFocus, root._focusOnStatus)
             }
         }
         NumberAnimation { target: root; property: "contentOpacity"; to: 1; duration: Theme.duration.base; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.easing.standard }
     }
     SequentialAnimation {
         id: captionChange
-        property var next
         NumberAnimation { target: caption; property: "opacity"; to: 0; duration: Theme.duration.exit; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.easing.exit }
-        ScriptAction { script: root.shown = captionChange.next }
+        ScriptAction { script: root.shown = root._captionNext }
         NumberAnimation { target: caption; property: "opacity"; to: 1; duration: Theme.duration.base; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.easing.standard }
     }
     property real contentOpacity: 1

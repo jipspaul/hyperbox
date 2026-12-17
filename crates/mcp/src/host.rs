@@ -151,6 +151,32 @@ pub enum SnippetChange {
     Delete(String),
 }
 
+/// How a tool call ended, for the app's usage counts: never its arguments or its result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallOutcome {
+    Ok,
+    /// No tool has that name.
+    NoTool,
+    /// The access table does not allow it.
+    NoAccess,
+    /// It would reach other people, and Hyperbox cannot ask for the person's approval yet.
+    NeedsApproval,
+    /// Any other refusal: a bad argument, an error of the store or the server.
+    Refused,
+}
+
+impl CallOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CallOutcome::Ok => "ok",
+            CallOutcome::NoTool => "no_tool",
+            CallOutcome::NoAccess => "no_access",
+            CallOutcome::NeedsApproval => "needs_approval",
+            CallOutcome::Refused => "refused",
+        }
+    }
+}
+
 pub trait Host: Send + Sync + 'static {
     /// The Accounts as they are now.
     fn accounts(&self) -> Vec<AccountInfo>;
@@ -279,4 +305,8 @@ pub trait Host: Send + Sync + 'static {
     fn snippets(&self) -> impl Future<Output = Result<Value>> + Send;
     fn change_snippet(&self, change: SnippetChange)
     -> impl Future<Output = Result<Written>> + Send;
+
+    /// A tool call ended (`tool` is the name the agent asked for). Runs on the call's task:
+    /// keep it quick.
+    fn called(&self, _agent: crate::Kind, _tool: &str, _outcome: CallOutcome) {}
 }

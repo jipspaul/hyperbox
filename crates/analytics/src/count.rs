@@ -1,9 +1,12 @@
 //! What is counted on the device and sent once a minute as one event per kind (docs/adr/0026):
-//! sync errors, QML errors and mail pages litehtml could not lay out, which can come in bursts.
+//! sync errors, QML errors, mail pages litehtml could not lay out and agents' tool calls, which
+//! can come in bursts.
 //! A count is kept across runs under a key such as `sync_error|gmail|auth`. A feature is not
 //! counted: each use goes out as its own event.
 
-use crate::event::{ErrorKind, Event, Provider, QmlFile, SourcePlace};
+use crate::event::{
+    AgentKind, AgentTool, CallOutcome, ErrorKind, Event, Provider, QmlFile, SourcePlace,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Count {
@@ -20,6 +23,12 @@ pub enum Count {
     LogError {
         place: SourcePlace,
     },
+    /// An MCP agent's tool call.
+    AgentCall {
+        agent: AgentKind,
+        tool: Option<AgentTool>,
+        outcome: CallOutcome,
+    },
 }
 
 impl Count {
@@ -31,6 +40,16 @@ impl Count {
             Count::QmlError { file, line } => format!("qml_error|{}|{line}", file.as_str()),
             Count::RenderFallback => "render_fallback".into(),
             Count::LogError { place } => format!("log_error|{}", place.as_str()),
+            Count::AgentCall {
+                agent,
+                tool,
+                outcome,
+            } => format!(
+                "agent_call|{}|{}|{}",
+                agent.as_str(),
+                tool.map_or("", AgentTool::as_str),
+                outcome.as_str()
+            ),
         }
     }
 
@@ -46,6 +65,14 @@ impl Count {
                 line: l.parse().ok()?,
             }),
             ["render_fallback"] => Some(Count::RenderFallback),
+            ["agent_call", agent, tool, outcome] => Some(Count::AgentCall {
+                agent: AgentKind::parse(agent)?,
+                tool: match *tool {
+                    "" => None,
+                    t => Some(AgentTool::parse(t)?),
+                },
+                outcome: CallOutcome::parse(outcome)?,
+            }),
             ["log_error", place] => {
                 let (file, line) = place.rsplit_once(':')?;
                 Some(Count::LogError {
@@ -66,6 +93,16 @@ impl Count {
             Count::QmlError { file, line } => Event::QmlError { file, line, count },
             Count::RenderFallback => Event::RenderFallback { count },
             Count::LogError { place } => Event::ErrorLogged { place, count },
+            Count::AgentCall {
+                agent,
+                tool,
+                outcome,
+            } => Event::AgentCalled {
+                agent,
+                tool,
+                outcome,
+                count,
+            },
         }
     }
 }

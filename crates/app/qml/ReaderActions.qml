@@ -289,7 +289,7 @@ Item {
                 .filter(g => g.items.length)
         }
         shortcutLink: true
-        onShortcutsRequested: { close(); shell.openShortcutSheet() }
+        onShortcutsRequested: { close(); shell.openShortcutSheet("palette") }
         onActivated: item => {
             if (actions.selected.length && rows.every(r => actions.selected.includes(r.id)))
                 actions.shell.removeTogether(rows, "move", item.folderId, item.label)

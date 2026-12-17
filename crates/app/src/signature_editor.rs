@@ -1155,20 +1155,12 @@ impl qobject::SignatureEditor {
     }
 
     fn suggest(self: Pin<&mut Self>) {
-        crate::analytics::used(
-            hyperbox_analytics::Feature::AiAsk,
-            hyperbox_analytics::Via::Settings,
-        );
         self.start_ai(None);
     }
 
     fn change(self: Pin<&mut Self>, words: &QString) {
         let words = words.to_string();
         if !words.trim().is_empty() {
-            crate::analytics::used(
-                hyperbox_analytics::Feature::AiAsk,
-                hyperbox_analytics::Via::Settings,
-            );
             self.start_ai(Some(words));
         }
     }
@@ -1213,6 +1205,12 @@ impl qobject::SignatureEditor {
         let backend = ai_run::pick_backend(&self.backend().to_string(), &env);
         self.as_mut()
             .set_backend_name(QString::from(backend.name()));
+        hyperbox_analytics::record(hyperbox_analytics::Event::FeatureUsed {
+            feature: hyperbox_analytics::Feature::AiAsk,
+            via: hyperbox_analytics::Via::Settings,
+            detail: hyperbox_analytics::Backend::parse(backend.id())
+                .map(hyperbox_analytics::Detail::Backend),
+        });
         let model = Some(self.ai_model().to_string()).filter(|m| !m.is_empty());
         // Every signature run has the agent's tools: its own folder, the web, images.
         let spec = Spec {

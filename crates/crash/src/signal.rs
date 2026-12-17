@@ -16,7 +16,8 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::{crumbs, unwind};
+use crate::report::{self, MAX_FRAMES};
+use crate::unwind;
 
 const FATAL: [c_int; 6] = [
     libc::SIGSEGV,
@@ -46,9 +47,6 @@ pub fn on_watched_thread() -> bool {
     // SAFETY: pthread_self has no preconditions.
     watched != 0 && watched == unsafe { libc::pthread_self() } as usize
 }
-
-/// The most frames kept of a stack.
-pub(crate) const MAX_FRAMES: usize = 128;
 
 struct Previous([libc::sigaction; FATAL.len()]);
 // SAFETY: written once before any handler can read it, then only read.
@@ -192,74 +190,21 @@ fn write_report(signal: c_int, context: *mut c_void) {
     if fd < 0 {
         return;
     }
-    let mut out = Out(fd);
-    out.text(b"hyperbox stack 1\nkind signal\nsignal ");
-    out.dec(signal as u64);
-    out.text(if on_watched_thread() {
-        b"\nthread gui\ntime "
-    } else {
-        b"\nthread other\ntime "
-    });
-    out.dec(crumbs::now_ms());
-    out.text(b"\n");
-    crumbs::each(|at, name| {
-        out.text(b"crumb ");
-        out.dec(at);
-        out.text(b" ");
-        out.text(name);
-        out.text(b"\n");
-    });
-    for frame in &frames[..len] {
-        out.text(b"frame ");
-        out.hex(*frame);
-        out.text(b"\n");
-    }
-    out.text(b"end\n");
+    report::write(
+        &mut |mut bytes: &[u8]| {
+            while !bytes.is_empty() {
+                // SAFETY: writes from a valid slice.
+                let n = unsafe { libc::write(fd, bytes.as_ptr().cast(), bytes.len()) };
+                if n <= 0 {
+                    return;
+                }
+                bytes = &bytes[n as usize..];
+            }
+        },
+        i64::from(signal),
+        on_watched_thread(),
+        &frames[..len],
+    );
     // SAFETY: closes the file opened above.
     unsafe { libc::close(fd) };
-}
-
-/// Writes to a file with no allocation.
-struct Out(c_int);
-
-impl Out {
-    fn text(&mut self, mut bytes: &[u8]) {
-        while !bytes.is_empty() {
-            // SAFETY: writes from a valid slice.
-            let n = unsafe { libc::write(self.0, bytes.as_ptr().cast(), bytes.len()) };
-            if n <= 0 {
-                return;
-            }
-            bytes = &bytes[n as usize..];
-        }
-    }
-
-    fn dec(&mut self, mut n: u64) {
-        let mut buf = [0u8; 20];
-        let mut at = buf.len();
-        loop {
-            at -= 1;
-            buf[at] = b'0' + (n % 10) as u8;
-            n /= 10;
-            if n == 0 {
-                break;
-            }
-        }
-        self.text(&buf[at..]);
-    }
-
-    fn hex(&mut self, n: u64) {
-        let mut buf = [0u8; 16];
-        let mut at = buf.len();
-        let mut n = n;
-        loop {
-            at -= 1;
-            buf[at] = b"0123456789abcdef"[(n & 15) as usize];
-            n >>= 4;
-            if n == 0 {
-                break;
-            }
-        }
-        self.text(&buf[at..]);
-    }
 }

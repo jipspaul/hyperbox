@@ -26,6 +26,9 @@ channel="macos-$arch"
 identity=${APPLE_SIGN_IDENTITY:-}
 notary=${APPLE_NOTARY_PROFILE:-}
 qmake=${QMAKE:-qmake6}
+# codesign that signs the app's parts one by one and asks again for a lost timestamp, for vpk and
+# the DMG (the Mac mini's line loses requests; see the wrapper).
+export PATH="$PWD/packaging/macos/codesign-shim:$PATH"
 macdeployqt="$(dirname "$("$qmake" -query QT_HOST_BINS)/x")/macdeployqt"
 [ -x "$macdeployqt" ] || macdeployqt=$(command -v macdeployqt)
 

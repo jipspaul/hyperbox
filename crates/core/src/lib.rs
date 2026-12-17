@@ -6,6 +6,7 @@ pub mod demo;
 pub mod gmail_search;
 pub mod ipc;
 pub mod mail;
+pub mod private_fs;
 pub mod profile;
 
 /// The product's web domain, set at build time (`HYPERBOX_DOMAIN` in `.cargo/config.toml` or

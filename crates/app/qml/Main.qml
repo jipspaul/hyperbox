@@ -6,6 +6,7 @@ import Hyperbox.Ui
 Window {
     id: window
 
+    flags: chrome.active ? Qt.Window | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint : Qt.Window
     width: 1280
     height: 800
     // Shown when the desktop's appearance is applied, so the first frame is already in the System
@@ -143,6 +144,9 @@ Window {
         property bool matchHtmlMail: true
         // system (the desktop's setting) | full | reduced
         property string motion: "system"
+        // macOS: the app draws under the title bar, and the window buttons sit in the rail;
+        // false keeps the system's title bar (WindowChrome).
+        property bool hideTitleBar: true
         onModeChanged: window.applyTheme()
         onThemeChanged: window.applyTheme()
         onThemeLightChanged: window.applyTheme()
@@ -219,6 +223,9 @@ Window {
         property bool login: false
         // macOS: the menu bar item shows (Settings › General); Apple's guidelines let the person choose.
         property bool menuBar: true
+        // macOS: what the Dock badge counts: "new" (the sidebar's new mail) or "unread" (all
+        // unread threads in the inboxes, as Mail counts).
+        property string dockCount: "new"
         property bool explainedBackground: false
         property bool explainedDenial: false
         // Version 1 moved the old notification switches (`people`, `muted`) to the choices above.
@@ -325,9 +332,11 @@ Window {
         : trayUnified ? qsTr("%1, %Ln new in Unified Inbox", "", badgeCount).arg(trayName)
         : qsTr("%1, %Ln new in Inbox", "", badgeCount).arg(trayName)
     onTrayStateChanged: showTrayIcon()
-    // The same count on the Dock icon, where the platform has one (macOS).
+    // The new-mail count on the Dock icon, where the platform has one (macOS), or all unread
+    // mail when the person chose it in Settings › Notifications.
+    readonly property int dockCount: notificationPrefs.dockCount === "unread" ? shell.item?.unreadTotal ?? 0 : badgeCount
+    onDockCountChanged: if (desktopStarted) Tray.setBadge(dockCount)
     readonly property int badgeCount: shell.item?.newTotal ?? 0
-    onBadgeCountChanged: if (desktopStarted) Tray.setBadge(badgeCount)
     Connections {
         target: notificationPrefs
         function onMenuBarChanged() { if (window.desktopStarted) Tray.setShown(notificationPrefs.menuBar) }
@@ -764,12 +773,14 @@ Window {
         // The app rail (sidebar.md direction B): one rail for mail, calendar and settings, so it
         // never moves; the page beside it shows the app for the account chosen in it.
         readonly property Item page: window.displayingCalendar ? calendar.item : shell.item
+        // The window buttons keep the rail on every page: its top is their room.
         readonly property bool railShown: window.mailReady && !!shell.item
-            && (window.settingsOpen || (page?.railShown ?? true))
+            && (chrome.buttonsInset > 0 || window.settingsOpen || (page?.railShown ?? true))
         readonly property real pageLeft: railShown ? Theme.railWidth : 0
         AppRail {
             id: windowRail
             z: 1
+            buttonsRoom: chrome.buttonsInset
             visible: stage.railShown
             anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
             calendar: window.calendarOpen && !window.settingsOpen
@@ -962,9 +973,9 @@ Window {
                 onOpenOutbox: window.onMail(() => shell.item?.go(-1, "outbox", ""))
                 onBookingRequested: view => window.openBookingAt(view)
                 // "Back to your reply": the reply is still open, with Share times.
-                onBookingBackToReply: window.onMail(() => shell.item?.compose.shareBookingTimes())
+                onBookingBackToReply: window.onMail(() => shell.item?.compose.shareBookingTimes("settings"))
                 onBookingCompose: text => window.onMail(() => shell.item?.compose.newMessageWithText(text))
-                onBookingShareTimes: window.onMail(() => shell.item?.compose.shareBookingTimes())
+                onBookingShareTimes: window.onMail(() => shell.item?.compose.shareBookingTimes("settings"))
                 themeState: appTheme
                 onThemeEditRequested: (entry, copy) => window.editTheme(entry, copy)
                 onSignatureWindowRequested: (account, tone, address, name) => window.editSignature(account, tone, address, name)
@@ -1029,6 +1040,16 @@ Window {
         }
     }
 
+    // Under the app (z), so it takes only the presses that no control takes: the window
+    // buttons' room and the top edge that moves the window. Declared after the stage, which
+    // stays the window's first child.
+    WindowChrome {
+        id: chrome
+        z: -1
+        content: window.contentItem
+        active: Platform.contentUnderTitleBar && appearanceSettings.hideTitleBar
+    }
+
     // The one entry for every explicit quit: Ctrl Q, the app menu's Quit (macOS), the tray's
     // or the menu bar item's Quit, the Dock menu's Quit and a quit from the system (Tray's
     // quitRequested), the More menu's Quit. It asks about unsent mail, saves the drafts, then
@@ -1063,10 +1084,12 @@ Window {
         window.settingsOpen = false
         window.requestWorkspace(wantCalendar, Qt.TabFocusReason)
     }
-    function openPalette() { if (commandCenter.keysEnabled) commandCenter.open() }
-    function openShortcuts() {
-        if (window.displayingCalendar) calendar.item.openShortcuts()
-        else shell.item?.openShortcutSheet()
+    // The menu bar's Command Palette carries Ctrl K, and the native menu cannot tell its click
+    // from the key: both count as the shortcut.
+    function openPalette() { if (commandCenter.keysEnabled) commandCenter.open("shortcut") }
+    function openShortcuts(via) {
+        if (window.displayingCalendar) calendar.item.openShortcuts(via)
+        else shell.item?.openShortcutSheet(via)
     }
     function toggleNavigation() {
         if (window.displayingCalendar) calendar.item.toggleNavigation(Qt.TabFocusReason)
@@ -1242,7 +1265,7 @@ Window {
         if (desktop.liveProfile) desktop.readBackground(notificationPrefs.login)
         notifyUpdate()
         showTrayIcon()
-        Tray.setBadge(badgeCount)
+        Tray.setBadge(dockCount)
         // The platform's word for a new message (macOS menus name it as File › New Message does).
         Tray.start(trayName, qsTr("Open %1").arg(trayName), qsTr(Platform.composeWord), qsTr("Quit %1").arg(trayName))
         Tray.setShown(notificationPrefs.menuBar)

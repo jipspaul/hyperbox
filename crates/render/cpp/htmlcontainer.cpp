@@ -325,6 +325,26 @@ void HtmlContainer::draw_list_marker(litehtml::uint_ptr, const litehtml::list_ma
 
 // Images
 
+namespace {
+
+// A part of the mail itself (`cid:`, RFC 2392): the host finds it in the mail or, for a quote, in
+// an earlier mail of the thread.
+bool isPart(const QString& key)
+{
+    return key.startsWith(QLatin1String("cid:"), Qt::CaseInsensitive);
+}
+
+// The box of a part the host could not find, when the page gives the image no size.
+constexpr QSize PART_PLACEHOLDER(120, 80);
+
+} // namespace
+
+bool HtmlContainer::partMissing(const QString& key)
+{
+    // No bytes measure 0 x 0, a valid size.
+    return isPart(key) && sources.contains(key) && imageSize(key).isEmpty();
+}
+
 QUrl HtmlContainer::resolve(const QString& src, const QString& base) const
 {
     const QUrl url(src.trimmed());
@@ -348,6 +368,12 @@ void HtmlContainer::load_image(const char* src, const char* baseurl, bool)
         return;
     }
     const QUrl url(key);
+    // The mail's own part: whatever the remote image policy, as it loads nothing from the network.
+    if (isPart(key)) {
+        m_requested.insert(key);
+        if (fetchImage) fetchImage(url);
+        return;
+    }
     const QString scheme = url.scheme().toLower();
     // Nothing but images, and those only when the user allows them (html.rs: the content policy).
     if (!remoteImages || (scheme != QLatin1String("http") && scheme != QLatin1String("https"))) return;
@@ -439,14 +465,16 @@ HtmlContainer::ShapedRuns HtmlContainer::shapeText(const ShapedRuns& previous)
 
 void HtmlContainer::get_image_size(const char* src, const char* baseurl, litehtml::size& sz)
 {
-    const QSize size = imageSize(imageKey(src, baseurl));
+    const QString key = imageKey(src, baseurl);
+    const QSize size = partMissing(key) ? PART_PLACEHOLDER : imageSize(key);
     sz.width = size.isValid() ? float(size.width()) : 0;
     sz.height = size.isValid() ? float(size.height()) : 0;
 }
 
-// A `cid:` part (the reader supplies none), any other scheme the page never loads, and a
-// `data:` URL that is no image: the element shows its alt text. A remote image is blocked or
-// on its way, never missing: nothing shows in its place.
+// A scheme the page never loads and a `data:` URL that is no image: the element shows its alt
+// text. A remote image is blocked or on its way, never missing: nothing shows in its place. A
+// `cid:` part is on its way, and one the host cannot find draws a placeholder (`draw_image`), never
+// its alt text: Outlook's is the part's file name (image001.png), which says nothing.
 bool HtmlContainer::image_missing(const char* src, const char* baseurl)
 {
     const QString key = imageKey(src, baseurl);
@@ -455,13 +483,25 @@ bool HtmlContainer::image_missing(const char* src, const char* baseurl)
         return !imageSize(key).isValid();
     }
     const QString scheme = QUrl(key).scheme().toLower();
-    return scheme != QLatin1String("http") && scheme != QLatin1String("https");
+    return scheme != QLatin1String("http") && scheme != QLatin1String("https") && !isPart(key);
 }
 
 void HtmlContainer::draw_image(litehtml::uint_ptr, const litehtml::background_layer& layer, const std::string& url,
                                const std::string& base_url)
 {
     const QString key = imageKey(url.c_str(), base_url.empty() ? nullptr : base_url.c_str());
+    if (partMissing(key)) {
+        // A quiet box in the image's place, readable on a light and a dark page.
+        DrawOp box;
+        box.op = Op::Fill;
+        box.rect = rect(layer.border_box);
+        box.radius = qMax<qreal>(6, radiusOf(layer.border_radius));
+        box.color = QColor(128, 128, 128, 26);
+        box.penWidth = 1;
+        box.penColor = QColor(128, 128, 128, 77);
+        ops.push_back(box);
+        return;
+    }
     if (!imageSize(key).isValid()) return;
     DrawOp op;
     op.op = Op::Image;

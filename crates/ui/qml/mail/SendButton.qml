@@ -18,6 +18,9 @@ import Hyperbox.Ui
 // date… (DateTimePicker); the thread comes back to the Inbox when no one replies by then. A
 // chosen reminder shows as a ghost button before Send that opens the menu. The composer reads
 // `remindFor(sendAt)` and `cancelOnReply` at the send, then calls `reset()`.
+// The press: a click on Send plays `press()`, and the composer plays `pulse()` for a send from the
+// keyboard. `submitting`: the app has not taken the send yet; after delay-spinner a spinner takes
+// the plane's place.
 RowLayout {
     id: root
 
@@ -25,6 +28,64 @@ RowLayout {
     // Why Send waits ("Quit Neovim first"): the disabled Send shows it as its tooltip.
     property string reason
     property bool sending: false
+    // Send was pressed and the app has not taken the message yet: after delay-spinner (400 ms) a
+    // spinner takes the plane's place, a still clock at reduced motion.
+    property bool submitting: false
+    property bool waited: false
+    readonly property bool waiting: submitting && waited
+    onSubmittingChanged: if (!submitting) waited = false
+    Timer {
+        interval: Theme.timing.delaySpinner
+        running: root.submitting && !root.waited
+        onTriggered: root.waited = true
+    }
+
+    // The Send press: the button gives (0.95 in 70 ms) and comes back on the bouncy spring at
+    // 90 ms, while its plane hops 6 px up and to the right, fades, and comes back in place: one
+    // 300 ms ease-out, split where the hop peaks and where the plane is back. None at reduced
+    // motion. A press that plays is not started again (a key that repeats).
+    function press() {
+        if (Theme.motionScale === 0 || pressMotion.running) return
+        pressMotion.start()
+    }
+    // The press for a send that came from the keyboard (Ctrl Enter), where no click pressed Send.
+    function pulse() { press() }
+    readonly property var hopCurve: [0, 0, 0.58, 1, 1, 1]
+    readonly property real hopPeak: Motion.reach(hopCurve, 0.4)
+    readonly property real hopBack: Motion.reach(hopCurve, 0.41)
+    ParallelAnimation {
+        id: pressMotion
+        SequentialAnimation {
+            ScaleAnimator {
+                target: send
+                from: 1
+                to: 0.95
+                duration: 70 * Theme.motionScale
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: [0, 0, 0.58, 1, 1, 1]
+            }
+            ScaleAnimator {
+                target: send
+                from: 0.95
+                to: 1
+                duration: (20 + Theme.spring.bouncy.duration) * Theme.motionScale
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.delayed(Theme.spring.bouncy.curve, 20, 20 + Theme.spring.bouncy.duration)
+            }
+        }
+        SequentialAnimation {
+            ParallelAnimation {
+                XAnimator { target: plane; from: 0; to: 6; duration: 300 * root.hopPeak * Theme.motionScale; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.split(root.hopCurve, 0, root.hopPeak) }
+                YAnimator { target: plane; from: 0; to: -6; duration: 300 * root.hopPeak * Theme.motionScale; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.split(root.hopCurve, 0, root.hopPeak) }
+                OpacityAnimator { target: plane; from: 1; to: 0; duration: 300 * root.hopPeak * Theme.motionScale; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.split(root.hopCurve, 0, root.hopPeak) }
+            }
+            ParallelAnimation {
+                XAnimator { target: plane; from: 6; to: 0; duration: 300 * (root.hopBack - root.hopPeak) * Theme.motionScale; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.split(root.hopCurve, root.hopPeak, root.hopBack) }
+                YAnimator { target: plane; from: -6; to: 0; duration: 300 * (root.hopBack - root.hopPeak) * Theme.motionScale; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.split(root.hopCurve, root.hopPeak, root.hopBack) }
+            }
+            OpacityAnimator { target: plane; from: 0; to: 1; duration: 300 * (1 - root.hopBack) * Theme.motionScale; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.split(root.hopCurve, root.hopBack, 1) }
+        }
+    }
     // The chevron and its menu; false: Send alone.
     property bool canSendLater: true
     property bool canArchive: false
@@ -166,7 +227,9 @@ RowLayout {
         variant: "primary"
         onCard: root.onCard
         join: more.visible ? "start" : ""
-        icon.name: "send"
+        // The plane is drawn here, in the place the button keeps for an icon, so that it can hop
+        // and wait (`planeSlot`).
+        leftPadding: padX + 1 + iconSize + spacing
         text: qsTr("Send")
         // A reason is the whole tooltip: no key for a Send that waits.
         kbd: root.reason === "" ? "Ctrl Enter" : ""
@@ -174,7 +237,45 @@ RowLayout {
         enabled: root.canSend
         loading: root.sending
         loadingLabel: qsTr("Sending…")
-        onClicked: root.sendClicked()
+        onClicked: {
+            root.press()
+            root.sendClicked()
+        }
+        Item {
+            id: planeSlot
+            objectName: "sendPlaneSlot"
+            anchors.left: parent.left
+            anchors.leftMargin: send.padX + 1
+            anchors.verticalCenter: parent.verticalCenter
+            width: send.iconSize
+            height: send.iconSize
+            // As the button's own content while it loads.
+            opacity: send.loading ? 0 : 1
+            Behavior on opacity { NumberAnimation { duration: Theme.duration.fast * Theme.motionScale } }
+            Icon {
+                id: plane
+                objectName: "sendPlane"
+                visible: !root.waiting
+                name: "send"
+                size: send.iconSize
+                color: send.foreground
+            }
+            Spinner {
+                objectName: "sendWaiting"
+                visible: root.waiting
+                anchors.centerIn: parent
+                size: send.iconSize - 2
+                color: send.foreground
+                decorative: true
+            }
+            Icon {
+                objectName: "sendWaitingStill"
+                visible: root.waiting && Theme.motionScale === 0
+                name: "clock"
+                size: send.iconSize
+                color: send.foreground
+            }
+        }
     }
     Button {
         id: more

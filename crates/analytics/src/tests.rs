@@ -165,6 +165,7 @@ async fn events_wait_for_the_first_tick_then_go_in_one_batch() {
         tx.send(Command::Record(Event::Update {
             step: UpdateStep::Found,
             to_version: Version::parse("0.4.0"),
+            stage: None,
         }))
         .unwrap();
         settle().await;
@@ -186,6 +187,7 @@ async fn events_wait_for_the_first_tick_then_go_in_one_batch() {
         let b = &batches[0];
         assert!(b["id"].as_str().unwrap().len() == 36);
         assert_eq!(b["common"]["install"], "appimage");
+        assert_eq!(b["events"][2]["props"]["trigger"], "day");
         assert_eq!(b["events"][2]["props"]["accounts_gmail"], 1);
         assert_eq!(b["events"][2]["props"]["accounts_imap"], 1);
         quit(&tx).await;
@@ -340,6 +342,110 @@ async fn settings_go_once_a_day_and_each_change_goes_as_it_happens() {
         set_clock(START);
     })
     .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_setting_read_after_the_days_snapshot_sends_it_again_once() {
+    let (dir, fake) = (dir(), Fake::default());
+    with_service(&dir, &fake, |tx, fake, _d| async move {
+        tx.send(settings(json!({ "density": "compact" }))).unwrap();
+        // The system answered later: a new key sends the snapshot again with it.
+        tx.send(settings(
+            json!({ "density": "compact", "system_notifications": "unknown" }),
+        ))
+        .unwrap();
+        // The same keys again, and a value left out: no new snapshot.
+        tx.send(settings(
+            json!({ "density": "compact", "system_notifications": "unknown" }),
+        ))
+        .unwrap();
+        tx.send(settings(json!({ "density": "compact" }))).unwrap();
+        advance(FIRST_TICK).await;
+        let sent: Vec<Value> = fake
+            .batches()
+            .iter()
+            .flat_map(|b| b["events"].as_array().unwrap().clone())
+            .filter(|e| e["event"] == "app.settings.snapshot")
+            .collect();
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert_eq!(sent[0]["props"], json!({ "density": "compact" }));
+        assert_eq!(
+            sent[1]["props"],
+            json!({ "density": "compact", "system_notifications": "unknown" })
+        );
+        quit(&tx).await;
+    })
+    .await;
+}
+
+#[test]
+fn a_model_the_list_does_not_name_goes_as_other() {
+    let s = Settings::parse(&json!({ "ai_model": "my-own-model-7b", "mode": "sepia" }).to_string());
+    assert_eq!(
+        s.to_map(),
+        *json!({ "ai_model": "other" }).as_object().unwrap()
+    );
+    let s = Settings::parse(&json!({ "ai_model": "opus" }).to_string());
+    assert_eq!(
+        s.to_map(),
+        *json!({ "ai_model": "opus" }).as_object().unwrap()
+    );
+    // Only text: a number is no model.
+    assert!(Settings::parse(&json!({ "ai_model": 4 }).to_string()).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn active_goes_again_once_when_its_facts_change_the_same_day() {
+    let (dir, fake) = (dir(), Fake::default());
+    with_service(&dir, &fake, |tx, fake, _d| async move {
+        // Before the day's first: that one takes the new facts anyway.
+        tx.send(Command::ActiveAgain(ActiveTrigger::Accounts))
+            .unwrap();
+        advance(FIRST_TICK).await;
+        let triggers = |fake: &Fake| -> Vec<String> {
+            fake.batches()
+                .iter()
+                .flat_map(|b| b["events"].as_array().unwrap().clone())
+                .filter(|e| e["event"] == "app.active")
+                .map(|e| e["props"]["trigger"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(triggers(&fake), ["day"]);
+        // Two changes in one minute give one event, with the first reason.
+        tx.send(Command::ActiveAgain(ActiveTrigger::Accounts))
+            .unwrap();
+        tx.send(Command::ActiveAgain(ActiveTrigger::FirstSync))
+            .unwrap();
+        advance(TICK).await;
+        assert_eq!(triggers(&fake), ["day", "accounts"]);
+        advance(TICK).await;
+        assert_eq!(triggers(&fake), ["day", "accounts"], "nothing more waits");
+        tx.send(Command::ActiveAgain(ActiveTrigger::FirstSync))
+            .unwrap();
+        advance(TICK).await;
+        assert_eq!(triggers(&fake), ["day", "accounts", "first_sync"]);
+        quit(&tx).await;
+    })
+    .await;
+}
+
+#[test]
+fn an_agent_call_counts_by_its_key_across_runs() {
+    for count in [
+        Count::AgentCall {
+            agent: AgentKind::Codex,
+            tool: Some(AgentTool::SetSignature),
+            outcome: CallOutcome::NeedsApproval,
+        },
+        Count::AgentCall {
+            agent: AgentKind::Other,
+            tool: None,
+            outcome: CallOutcome::NoTool,
+        },
+    ] {
+        assert_eq!(Count::parse(&count.key()), Some(count));
+    }
+    assert_eq!(Count::parse("agent_call|claude|rm_rf|ok"), None);
 }
 
 #[tokio::test(start_paused = true)]
@@ -702,6 +808,7 @@ fn every_event() -> Vec<Event> {
             gpu: Gpu::Nvidia,
         }),
         Event::AppActive(Active {
+            trigger: ActiveTrigger::FirstSync,
             accounts: Provider::ALL.to_vec(),
             mailbox: Some(Mailbox::of(12_000)),
             memory_mb: Some(412),
@@ -715,6 +822,7 @@ fn every_event() -> Vec<Event> {
         Event::OnboardingStep {
             step: Step::SignedIn,
             provider: Some(Provider::Gmail),
+            brand: Some(Provider::Gmail),
         },
         Event::AccountAdded(Provider::Imap),
         Event::AccountRemoved(Provider::Fastmail),
@@ -726,6 +834,7 @@ fn every_event() -> Vec<Event> {
         Event::SendFailed {
             provider: Provider::Gmail,
             kind: Some(ErrorKind::Rejected),
+            retry: false,
         },
         Event::Crash {
             ran_s: Some(30),
@@ -752,6 +861,7 @@ fn every_event() -> Vec<Event> {
         Event::Update {
             step: UpdateStep::Installed,
             to_version: Version::parse("1.0.0"),
+            stage: None,
         },
         Event::AnalyticsDisabled {
             place: Where::Onboarding,
@@ -774,13 +884,56 @@ fn every_event() -> Vec<Event> {
         all.push(Event::Update {
             step: update,
             to_version: Version::parse("1.0.0"),
+            stage: None,
+        });
+    }
+    for &stage in UpdateStage::ALL {
+        all.push(Event::Update {
+            step: UpdateStep::Failed,
+            to_version: Version::parse("1.0.0"),
+            stage: Some(stage),
         });
     }
     for &step in Step::ALL {
-        all.push(Event::OnboardingStep {
-            step,
-            provider: Some(Provider::Gmail),
+        for &brand in Provider::ALL {
+            all.push(Event::OnboardingStep {
+                step,
+                provider: Some(Provider::Gmail),
+                brand: Some(brand),
+            });
+        }
+    }
+    for &trigger in ActiveTrigger::ALL {
+        all.push(Event::AppActive(Active {
+            trigger,
+            ..Active::default()
+        }));
+    }
+    for &retry in &[true, false] {
+        all.push(Event::SendFailed {
+            provider: Provider::Imap,
+            kind: Some(ErrorKind::Offline),
+            retry,
         });
+    }
+    for &b in Backend::ALL {
+        all.push(Event::FeatureUsed {
+            feature: Feature::AiAsk,
+            via: Via::Settings,
+            detail: Some(Detail::Backend(b)),
+        });
+    }
+    for &agent in AgentKind::ALL {
+        for &tool in AgentTool::ALL {
+            for &outcome in CallOutcome::ALL {
+                all.push(Event::AgentCalled {
+                    agent,
+                    tool: Some(tool),
+                    outcome,
+                    count: 2,
+                });
+            }
+        }
     }
     for &screen in Screen::ALL {
         all.push(Event::ScreenViewed(screen));
@@ -1034,6 +1187,63 @@ fn every_event_and_property_is_in_the_workers_schema() {
             Rule::Count => assert_eq!(rule, "count", "{}", s.as_str()),
             Rule::Choice(choices) => assert_eq!(rule, &json!(choices), "{}", s.as_str()),
         }
+    }
+    let of = |all: &[&'static str]| names(all);
+    assert_eq!(
+        list("app.active", "trigger"),
+        of(&ActiveTrigger::ALL
+            .iter()
+            .map(|x| x.as_str())
+            .collect::<Vec<_>>())
+    );
+    assert_eq!(
+        list("app.update.failed", "stage"),
+        of(&UpdateStage::ALL
+            .iter()
+            .map(|x| x.as_str())
+            .collect::<Vec<_>>())
+    );
+    assert_eq!(
+        list("app.ai.asked", "backend"),
+        of(&Backend::ALL.iter().map(|x| x.as_str()).collect::<Vec<_>>())
+    );
+    assert_eq!(
+        list("app.ai.asked", "via"),
+        of(&Via::ALL.iter().map(|x| x.as_str()).collect::<Vec<_>>())
+    );
+    assert_eq!(
+        list("app.ai.agent.called", "agent"),
+        of(&AgentKind::ALL
+            .iter()
+            .map(|x| x.as_str())
+            .collect::<Vec<_>>())
+    );
+    assert_eq!(
+        list("app.ai.agent.called", "tool"),
+        of(&AgentTool::ALL
+            .iter()
+            .map(|x| x.as_str())
+            .collect::<Vec<_>>())
+    );
+    assert_eq!(
+        list("app.ai.agent.called", "outcome"),
+        of(&CallOutcome::ALL
+            .iter()
+            .map(|x| x.as_str())
+            .collect::<Vec<_>>())
+    );
+    for &step in Step::ALL {
+        let name = Event::OnboardingStep {
+            step,
+            provider: None,
+            brand: None,
+        }
+        .name();
+        assert_eq!(
+            list(name, "brand"),
+            of(&Provider::ALL.iter().map(|x| x.as_str()).collect::<Vec<_>>()),
+            "{name}"
+        );
     }
     assert_eq!(
         list("app.sync.completed", "kind"),

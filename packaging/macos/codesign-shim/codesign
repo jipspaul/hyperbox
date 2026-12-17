@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# codesign for a line that loses requests. Each signed part asks Apple's timestamp server on its
+# own connection, codesign asks once, and a lost answer ends the whole sign with "A timestamp was
+# expected but was not found" (the Mac mini's home line lost about one request in fifty, 2026-12-17;
+# an app has about 150 parts, so vpk's --deep sign failed in three releases out of three).
+# build.sh puts this folder first on PATH, so vpk and build.sh call this in place of codesign:
+# a --deep sign of an app signs each nested part itself (the plugins, the frameworks, the helpers,
+# a few at a time), then the app, and a sign whose timestamp was lost runs again (docs/release.md).
+set -euo pipefail
+real=/usr/bin/codesign
+
+# One codesign call, up to five times when its timestamp request was lost.
+sign() {
+  local try err
+  for try in 1 2 3 4 5; do
+    if err=$("$real" "$@" 2>&1); then
+      [ -z "$err" ] || printf '%s\n' "$err" >&2
+      return 0
+    fi
+    case "$err" in
+      *timestamp*) ;;
+      *) printf '%s\n' "$err" >&2; return 1 ;;
+    esac
+    echo "codesign: the timestamp request was lost (try $try of 5): again" >&2
+    sleep 2
+  done
+  printf '%s\n' "$err" >&2
+  return 1
+}
+
+# Only a timestamped --deep sign of an app is taken apart: an ad hoc sign (bundle.py, the
+# unsigned build) asks no timestamp server and goes through as it is.
+args=()
+deep=
+timestamp=
+for a in "$@"; do
+  [ "$a" = --deep ] && { deep=1; continue; }
+  [ "$a" = --timestamp ] && timestamp=1
+  args+=("$a")
+done
+target=${args[${#args[@]}-1]}
+if [ -z "$deep" ] || [ -z "$timestamp" ] || [ ! -f "$target/Contents/Info.plist" ]; then
+  sign "$@"
+  exit
+fi
+
+# The nested parts, as --deep finds them: the plugins (the QML modules link to them), the
+# frameworks and the loose libraries beside them, and the helpers next to the main executable.
+opts=("${args[@]:0:${#args[@]}-1}")
+contents="$target/Contents"
+main=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$contents/Info.plist")
+{
+  find "$contents/PlugIns" -type f -print0 2>/dev/null
+  find "$contents/Frameworks" -mindepth 1 -maxdepth 1 \( -type f -o -name '*.framework' \) -print0 2>/dev/null
+  find "$contents/MacOS" -mindepth 1 -maxdepth 1 -type f ! -name "$main" -print0 2>/dev/null
+} | xargs -0 -P 6 -I{} "$0" "${opts[@]}" {}
+sign "${opts[@]}" "$target"

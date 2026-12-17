@@ -9,6 +9,7 @@ use crate::Error;
 use crate::color;
 use crate::model::{Tokens, cubic_bezier, em_to_px, ms, px};
 use crate::shadow::{self, Layer};
+use crate::spring::Spring;
 
 /// Generic CSS families and the fontconfig alias that Qt resolves for each. A stack keeps its
 /// generic family last, so text never falls back to a font of the wrong kind.
@@ -214,6 +215,42 @@ pub fn theme_qml(tokens: &Tokens) -> Result<String, Error> {
             camel(t.name.trim_start_matches("ease-")),
             number_list(&curve)
         );
+    }
+    q.push_str(concat!(
+        "    }\n",
+        "    // Springs sampled as BezierSpline curves: the response in s, the damping fraction, the duration\n",
+        "    // in ms (multiply it by motionScale) and the curve. Motion.springAt gives the time at which a\n",
+        "    // spring reaches a share of its way.\n",
+        "    readonly property QtObject spring: QtObject {\n",
+    ));
+    for t in &tokens.spring.tokens {
+        let spring = Spring::parse(&t.value)?;
+        let _ = writeln!(
+            q,
+            "        readonly property QtObject {}: QtObject {{",
+            camel(t.name.trim_start_matches("spring-"))
+        );
+        let _ = writeln!(
+            q,
+            "            readonly property real response: {}",
+            spring.response
+        );
+        let _ = writeln!(
+            q,
+            "            readonly property real damping: {}",
+            spring.damping
+        );
+        let _ = writeln!(
+            q,
+            "            readonly property int duration: {}",
+            spring.duration_ms()?
+        );
+        let _ = writeln!(
+            q,
+            "            readonly property list<real> curve: [{}]",
+            number_list(&spring.curve()?)
+        );
+        q.push_str("        }\n");
     }
     q.push_str("    }\n    // Gesture tuning: plain numbers (axisLock in px, flick in px/s), never scaled.\n");
     q.push_str("    readonly property QtObject gesture: QtObject {\n");

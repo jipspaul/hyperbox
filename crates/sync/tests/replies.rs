@@ -140,7 +140,7 @@ async fn sent_with_reminder(t: &mut Setup) -> (i64, String, ThreadId) {
         ..Watch::default()
     };
     t.engine
-        .send_watched(t.account, draft("Gate"), None, None, watch)
+        .send_watched(t.account, draft("Gate"), None, None, watch, None)
         .await
         .unwrap();
     run_for(11).await;
@@ -248,7 +248,14 @@ async fn a_reminder_of_a_reply_watches_the_thread_it_answers() {
         ..Watch::default()
     };
     t.engine
-        .send_watched(t.account, draft("Re: Gate"), Some(original), None, watch)
+        .send_watched(
+            t.account,
+            draft("Re: Gate"),
+            Some(original),
+            None,
+            watch,
+            None,
+        )
         .await
         .unwrap();
     run_for(11).await;
@@ -279,7 +286,14 @@ async fn the_thread_the_reply_answers_comes_back_when_no_one_writes() {
         ..Watch::default()
     };
     t.engine
-        .send_watched(t.account, draft("Re: Gate"), Some(original), None, watch)
+        .send_watched(
+            t.account,
+            draft("Re: Gate"),
+            Some(original),
+            None,
+            watch,
+            None,
+        )
         .await
         .unwrap();
     run_for(3800).await;
@@ -295,7 +309,7 @@ async fn undo_takes_the_reminder_with_it() {
     };
     let id = t
         .engine
-        .send_watched(t.account, draft("Gate"), None, None, watch)
+        .send_watched(t.account, draft("Gate"), None, None, watch, None)
         .await
         .unwrap();
     t.engine.undo(id).await.unwrap();
@@ -325,7 +339,7 @@ async fn a_reminder_due_while_hyperbox_was_closed_fires_after_the_first_sync() {
             ..Watch::default()
         };
         engine
-            .send_watched(account, draft("Gate"), None, None, watch)
+            .send_watched(account, draft("Gate"), None, None, watch, None)
             .await
             .unwrap();
         run_for(11).await;
@@ -383,7 +397,7 @@ async fn a_reply_that_came_while_hyperbox_was_closed_wins_over_the_reminder() {
             ..Watch::default()
         };
         engine
-            .send_watched(account, draft("Gate"), None, None, watch)
+            .send_watched(account, draft("Gate"), None, None, watch, None)
             .await
             .unwrap();
         run_for(11).await;
@@ -447,6 +461,7 @@ async fn scheduled_reply(t: &Setup) -> (i64, hyperbox_sync::OutboxId) {
             Some(original),
             Some(start + 600),
             watch,
+            None,
         )
         .await
         .unwrap();
@@ -466,6 +481,7 @@ async fn the_outbox_marks_a_scheduled_reply_that_cancels() {
             Some(t.message_id(1).await),
             Some(start + 600),
             Watch::default(),
+            None,
         )
         .await
         .unwrap();
@@ -596,6 +612,7 @@ async fn a_reply_found_at_the_send_time_holds_it_before_it_leaves() {
                     cancel_on_reply: true,
                     ..Watch::default()
                 },
+                None,
             )
             .await
             .unwrap();

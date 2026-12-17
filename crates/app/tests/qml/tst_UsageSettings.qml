@@ -1,6 +1,7 @@
 import QtQuick
 import QtCore
 import Hyperbox
+import Hyperbox.Ui
 import "../../../ui/tests/support"
 
 // Run by crates/app/tests/qml.rs. UsageSettings reads every setting from the settings file: the
@@ -31,9 +32,10 @@ Item {
                   test.first = usage.read()
                   const s = test.first
                   check(s.density === "compact" && s.layout === "classic" && s.mode === "system", "the look's defaults")
-                  check(s.undo_send === 10 && s.default_reply === "reply" && s.plain_text === false, "compose's defaults")
+                  check(s.undo_send === Theme.timing.durationUndoSend / 1000 && s.default_reply === "reply" && s.plain_text === false, "compose's defaults")
                   check(s.remote_images === false && s.check_updates === true && s.prepared_pages === 2, "the other defaults")
                   check(s.ai === false && s.ai_backend === "auto", "AI is off by default, got " + s.ai + " " + s.ai_backend)
+                  check(s.ai_model === "default", "the backend's own model by default, got " + s.ai_model)
                   // A switch is a bool and a count a number: never a stored string.
                   for (const [k, v] of Object.entries(s))
                       check(typeof v === "boolean" || typeof v === "number" || /^[a-z0-9_]+$/.test(v), k + " is a choice, got " + v)
@@ -52,7 +54,9 @@ Item {
                   const s = usage.read()
                   check(s.my_domains === true, "my domains is a switch, got " + s.my_domains)
                   check(!JSON.stringify(s).includes("example"), "no domain in the reading")
-                  check(!JSON.stringify(s).includes("claude-opus"), "no model name in the reading")
+                  // The reading gives the stored id; Analytics (`Setting::AiModel`) sends one it
+                  // does not list as "other".
+                  check(s.ai_model === "claude-opus-5-5", "the model as stored, got " + s.ai_model)
                   check(s.undo_send === 30, "undo send, got " + s.undo_send)
                   check(s.default_reply === "reply_all", "default reply, got " + s.default_reply)
                   check(s.snippets === 2, "two snippets, got " + s.snippets)

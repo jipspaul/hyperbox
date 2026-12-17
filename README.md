@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="docs/images/banner-dark.png#gh-dark-mode-only" alt="hyperbox. Hyper fast email client for the modern human, written in Rust. Free and open source. For Linux and macOS. Under it, the Hyperbox window: the sidebar with three accounts, the Unified Inbox and an open thread." width="880">
-<img src="docs/images/banner-light.png#gh-light-mode-only" alt="hyperbox. Hyper fast email client for the modern human, written in Rust. Free and open source. For Linux and macOS. Under it, the Hyperbox window: the sidebar with three accounts, the Unified Inbox and an open thread." width="880">
+  <img src="docs/images/banner-dark.png#gh-dark-mode-only" alt="hyperbox. Hyper fast email client for the modern human, written in Rust. Free and open source. For Linux, macOS and Windows. Under it, the Hyperbox window: the sidebar with three accounts, the Unified Inbox and an open thread." width="880">
+<img src="docs/images/banner-light.png#gh-light-mode-only" alt="hyperbox. Hyper fast email client for the modern human, written in Rust. Free and open source. For Linux, macOS and Windows. Under it, the Hyperbox window: the sidebar with three accounts, the Unified Inbox and an open thread." width="880">
 </p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-5a49f0?style=flat-square" alt="License: GPL-3.0-or-later"></a>
-  <img src="https://img.shields.io/badge/platform-Linux%20%C2%B7%20macOS-5a49f0?style=flat-square&logo=linux&logoColor=white" alt="Platform: Linux and macOS">
+  <img src="https://img.shields.io/badge/platform-Linux%20%C2%B7%20macOS%20%C2%B7%20Windows-5a49f0?style=flat-square" alt="Platform: Linux, macOS and Windows">
   <img src="https://img.shields.io/badge/Rust-2024-5a49f0?style=flat-square&logo=rust&logoColor=white" alt="Rust 2024 edition">
   <img src="https://img.shields.io/badge/Qt-6%20%C2%B7%20QML-5a49f0?style=flat-square&logo=qt&logoColor=white" alt="Qt 6 and QML">
   <a href="https://discord.gg/SWndJDP7tn"><img src="https://img.shields.io/badge/Discord-community-5a49f0?style=flat-square&logo=discord&logoColor=white" alt="Discord: the Hyperbox community"></a>
@@ -43,7 +43,7 @@
 curl -fsSL https://hyperbox.email/install.sh | sh
 ```
 
-<sub>Linux x86_64 · macOS on Apple silicon · the app updates itself · `sh -s -- --uninstall` removes it</sub>
+<sub>Linux x86_64 · macOS on Apple silicon · the app updates itself · `sh -s -- --uninstall` removes it · Windows: the installer below</sub>
 
 <details>
 <summary><b>Arch Linux</b></summary>
@@ -86,6 +86,18 @@ No start? Install `fuse3`. On a tiling window manager, start a [keyring](docs/in
 </details>
 
 <details>
+<summary><b>Windows</b> · installer</summary>
+<br>
+
+1. Download `Hyperbox-<version>-windows-x86_64-Setup.exe` from the [releases page](https://github.com/daedlock/hyperbox/releases).
+2. Open it. It installs Hyperbox for your user only (no administrator) and adds it to the Start menu and the desktop.
+3. Windows can say "Windows protected your PC": Hyperbox does not have a code signing certificate from a known publisher yet. Click **More info**, then **Run anyway**. This happens once.
+
+Windows 10 (version 1903) or later, x64.
+
+</details>
+
+<details>
 <summary><b>Build from source</b></summary>
 <br>
 
@@ -121,7 +133,7 @@ More: [launcher install](docs/install.md#install-a-source-build-for-your-user) �
     <td valign="top"><b>Private by design</b><br>No scripts in mail, remote images blocked until you allow them, tokens in the system keyring.</td>
   </tr>
   <tr>
-    <td valign="top"><b>At home on your desktop</b><br>Your desktop's accent color, light and dark mode, 10 themes, native Wayland, a tray icon.</td>
+    <td valign="top"><b>At home on your desktop</b><br>Your desktop's accent color, light and dark mode, 10 themes, native Wayland, a tray icon on Linux and Windows, a menu bar item on macOS.</td>
     <td valign="top"><b>Every action has a key</b><br><kbd>Ctrl</kbd>+<kbd>K</kbd> opens the command palette, and <kbd>?</kbd> shows every shortcut.</td>
   </tr>
 </table>
@@ -159,21 +171,21 @@ More: [launcher install](docs/install.md#install-a-source-build-for-your-user) �
 
 The others show mail in a browser engine. Hyperbox draws it on the GPU itself, with [litehtml](https://github.com/litehtml/litehtml).
 
-| | No browser inside<br><sub>HTML mail without Chromium, WebKit or Gecko</sub> | Native app<br><sub>not Electron or a web page</sub> | Mail | Calendar | Booking links | Your mail stays on your computer<br><sub>works offline</sub> | Linux | macOS | Free and open source |
-| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Hyperbox** | ✅ | ✅ Qt Quick | ✅ | ✅ | ✅ ¹ | ✅ | ✅ | ✅ | ✅ GPL |
-| Thunderbird | ❌ Gecko | ❌ | ✅ | ✅ | paid web service | ✅ | ✅ | ✅ | ✅ |
-| Evolution | ❌ WebKitGTK | ✅ GTK | ✅ | ✅ | ❌ | ✅ | ✅ | ❌ | ✅ |
-| KMail | ❌ Qt WebEngine | ✅ Qt Widgets | ✅ | in Kontact | ❌ | ✅ | ✅ | ❌ | ✅ |
-| Geary | ❌ WebKitGTK | ✅ GTK | ✅ | ❌ | ❌ | ✅ | ✅ | ❌ | ✅ |
-| Mailspring | ❌ Chromium | ❌ Electron | ✅ | ✅ | ❌ | ✅ | ✅ | ✅ | ✅ |
-| Godwit | ❌ system web view | ✅ ² | ✅ | ❌ | ❌ | ✅ | ✅ | ✅ | ✅ |
-| Superhuman | ❌ Chromium | ❌ Electron | ✅ | ✅ | paid | partly ³ | ❌ | ✅ | ❌ |
-| Spark Desktop | ❌ Chromium | ❌ Electron | ✅ | ✅ | | ❌ ⁴ | ❌ | ✅ | ❌ |
-| Notion Calendar | | ❌ Electron | ❌ | ✅ | ✅ | ❌ | ❌ | ✅ | ❌ |
-| Morgen | | ❌ Electron | ❌ | ✅ | paid | ❌ | ✅ | ✅ | ❌ |
+| | No browser inside<br><sub>HTML mail without Chromium, WebKit or Gecko</sub> | Native app<br><sub>not Electron or a web page</sub> | Mail | Calendar | Booking links | Your mail stays on your computer<br><sub>works offline</sub> | Linux | macOS | Windows | Free and open source |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Hyperbox** | ✅ | ✅ Qt Quick | ✅ | ✅ | ✅ ¹ | ✅ | ✅ | ✅ | ✅ | ✅ GPL |
+| Thunderbird | ❌ Gecko | ❌ | ✅ | ✅ | paid web service | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Evolution | ❌ WebKitGTK | ✅ GTK | ✅ | ✅ | ❌ | ✅ | ✅ | ❌ | ❌ | ✅ |
+| KMail | ❌ Qt WebEngine | ✅ Qt Widgets | ✅ | in Kontact | ❌ | ✅ | ✅ | ❌ | ❌ | ✅ |
+| Geary | ❌ WebKitGTK | ✅ GTK | ✅ | ❌ | ❌ | ✅ | ✅ | ❌ | ❌ | ✅ |
+| Mailspring | ❌ Chromium | ❌ Electron | ✅ | ✅ | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Godwit | ❌ system web view | ✅ ² | ✅ | ❌ | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Superhuman | ❌ Chromium | ❌ Electron | ✅ | ✅ | paid | partly ³ | ❌ | ✅ | ✅ | ❌ |
+| Spark Desktop | ❌ Chromium | ❌ Electron | ✅ | ✅ | | ❌ ⁴ | ❌ | ✅ | ✅ | ❌ |
+| Notion Calendar | | ❌ Electron | ❌ | ✅ | ✅ | ❌ | ❌ | ✅ | ✅ | ❌ |
+| Morgen | | ❌ Electron | ❌ | ✅ | paid | ❌ | ✅ | ✅ | ✅ | ❌ |
 
-<sub>Checked on 2026-12-07 against each app's own site, docs or package. ¹ The public booking page runs on a hosted service (book.hyperbox.email) that reads the calendars you connect; your mail never goes there. ² Godwit's main window is drawn by its own toolkit; its reader and compose window are web pages. ³ Superhuman keeps the inbox on your computer, but needs its paid account and keeps some data on its servers. ⁴ Spark keeps your sign-in on its servers. A cell is wrong? [Open an issue](https://github.com/daedlock/hyperbox/issues).</sub>
+<sub>Checked on 2026-12-07 against each app's own site, docs or package; the Windows column on 2026-12-17. ¹ The public booking page runs on a hosted service (book.hyperbox.email) that reads the calendars you connect; your mail never goes there. ² Godwit's main window is drawn by its own toolkit; its reader and compose window are web pages. ³ Superhuman keeps the inbox on your computer, but needs its paid account and keeps some data on its servers. ⁴ Spark keeps your sign-in on its servers. A cell is wrong? [Open an issue](https://github.com/daedlock/hyperbox/issues).</sub>
 
 ## More
 
@@ -227,7 +239,9 @@ Anonymous usage data shows which features people use and what breaks. Never your
 - your country (the server drops your IP address);
 - the type of each account (Gmail, Microsoft, IMAP), never its address;
 - feature use, as counts per day;
-- start and sync times, crashes, hangs and error types, with code addresses, never memory or error text.
+- memory use (one rounded number a day);
+- which AI agent tools are called and whether Hyperbox allowed them, never what they read or wrote;
+- start and sync times, crashes, hangs and error types, with code addresses, never memory contents or error text.
 
 **It never sends:** addresses, names, subjects, mail text, search words, folder names, events, file names or URLs.
 
@@ -240,8 +254,8 @@ Every event is a typed value in the code, and the server drops any field it does
 | Document | Content |
 | --- | --- |
 | [User guide](docs/guide.md) | Google Calendar, AI agents (MCP), sender photos, notifications, the system theme. |
-| [Install](docs/install.md) | The installer, the AUR package, the AppImage, the keyring, and a source install. |
-| [Release](docs/release.md) | How a release (Linux and macOS) is built and published: the secrets, the tag, the AUR. |
+| [Install](docs/install.md) | The installer, the AUR package, the AppImage, the macOS and Windows apps, the keyring, and a source install. |
+| [Release](docs/release.md) | How a release (Linux, macOS and Windows) is built and published: the secrets, the tag, the AUR. |
 | [Report a bug](docs/bug-report.md) | What to put in a bug report, where the log and crash files are, and what to remove first. |
 | [Security](SECURITY.md) | How to report a vulnerability in private, and what is in scope. |
 | [Contributing](CONTRIBUTING.md) | The crates, the dev tools, and the rules for a good change. |

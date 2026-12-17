@@ -23,6 +23,8 @@ pub struct Clock {
     start: SystemTime,
     tokio: tokio::time::Instant,
     advanced_ms: Arc<AtomicI64>,
+    /// The Date of the mail the engine writes, in Unix seconds; 0 for the time it is written.
+    mail_date: Arc<AtomicI64>,
 }
 
 impl Clock {
@@ -31,6 +33,7 @@ impl Clock {
             start: SystemTime::now(),
             tokio: tokio::time::Instant::now(),
             advanced_ms: Arc::default(),
+            mail_date: Arc::default(),
         }
     }
 
@@ -46,6 +49,21 @@ impl Clock {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as i64);
         ms + self.advanced_ms.load(Ordering::Relaxed)
+    }
+
+    /// The Date header of mail written at the wall time `now_ms`, in Unix seconds: that time, or
+    /// the one [`Clock::date_mail_at`] set. The demo shows its mail at a fixed time, and a message
+    /// sent there is dated in its world; send times and back-off stay on wall time.
+    pub fn mail_date(&self, now_ms: i64) -> i64 {
+        match self.mail_date.load(Ordering::Relaxed) {
+            0 => now_ms / 1000,
+            fixed => fixed,
+        }
+    }
+
+    /// Dates the mail that this clock and its clones write at `secs` (Unix seconds).
+    pub fn date_mail_at(&self, secs: i64) {
+        self.mail_date.store(secs, Ordering::Relaxed);
     }
 
     /// The tokio instant of the wall time `at_ms` (now, when it is in the past).
@@ -76,6 +94,15 @@ mod tests {
         copy.advance(Duration::from_secs(86_400));
         let moved = clock.now_ms() - start;
         assert!((86_400_000..86_405_000).contains(&moved), "{moved}");
+    }
+
+    #[test]
+    fn mail_is_dated_now_unless_a_date_is_set_for_every_clone() {
+        let clock = Clock::new();
+        let copy = clock.clone();
+        assert_eq!(copy.mail_date(1_800_000_123_456), 1_800_000_123);
+        clock.date_mail_at(1_794_304_800);
+        assert_eq!(copy.mail_date(1_800_000_123_456), 1_794_304_800);
     }
 
     #[tokio::test(start_paused = true)]

@@ -58,6 +58,28 @@ T.Control {
     property string backIcon: "chevron-left"
     signal backClicked()
     property var replyDraftThreads: ({})
+    // Your replies on their way, by thread: { status: countdown | sending | queued | notSent,
+    // seconds, live } (ThreadRow). A row's send status comes before its draft line.
+    property var sendRows: ({})
+    // The next model change slides every row whose place it changed, from its old place to its new
+    // one, both ways; a row that moves up passes over the others. It is one change: the list turns
+    // it off when that change has placed its rows, or after 1 s when no row moved.
+    property bool rowMotion: false
+    onRowMotionChanged: if (rowMotion) rowMotionEnd.restart()
+    Timer {
+        id: rowMotionEnd
+        interval: 1000
+        onTriggered: root.rowMotion = false
+    }
+    function rowsMoved() { Qt.callLater(root.endRowMotion) }
+    function endRowMotion() {
+        rowMotionEnd.stop()
+        rowMotion = false
+    }
+    // A skeleton row at the top of the list, for a row that is on its way (View, before your sent
+    // mail is listed). The list shows its top with it, and again when it goes while it showed.
+    property bool pendingTop: false
+    onPendingTopChanged: Qt.callLater(rows.showTop)
     // Rows that are not threads (Drafts, Outbox): no multi-select; a click or Enter activates the
     // row (`rowActivated`).
     property bool plainRows: false
@@ -429,6 +451,11 @@ T.Control {
             Accessible.role: Accessible.List
             Accessible.name: root.title
 
+            header: root.pendingTop ? pendingRow : null
+            function showTop() {
+                forceLayout()
+                if (root.pendingTop || contentY < originY - topMargin) contentY = originY - topMargin
+            }
             footer: Component {
                 ColumnLayout {
                     width: rows.width
@@ -710,6 +737,22 @@ T.Control {
                     rows: Math.max(1, Math.ceil((skeleton.parent.height - root.listView.topMargin) / (rowHeight + spacing)))
                 }
             }
+            Component {
+                id: pendingRow
+                Item {
+                    objectName: "pendingTopRow"
+                    width: rows.width
+                    // The row and the 1 px gap to the first row.
+                    height: pendingSkeleton.implicitHeight + rows.spacing
+                    ThreadRowSkeleton {
+                        id: pendingSkeleton
+                        width: parent.width
+                        rows: 1
+                        delay: 0
+                        density: root._rowDensity
+                    }
+                }
+            }
             ParallelAnimation {
                 id: handover
                 OpacityAnimator { target: skeleton; from: 1; to: 0; duration: Theme.duration.base * Theme.motionScale; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.easing.standard }
@@ -731,8 +774,10 @@ T.Control {
                     onTriggered: root.rowRested(threadRow.index)
                 }
                 density: root._rowDensity
-                from: model.from
-                subject: model.subject
+                // A row that a model change takes away can read its roles once more before the view
+                // lets it go.
+                from: model.from ?? ""
+                subject: model.subject ?? ""
                 snippet: root.previews ? model.snippet ?? "" : ""
                 // A model gives a Unix `date` (formatted here, in the locale) or a ready `time`.
                 time: model.date !== undefined ? Format.displayTime(model.date) : (model.time ?? "")
@@ -745,7 +790,11 @@ T.Control {
                 timeColumnWidth: Math.ceil(widestTime.advanceWidth)
                 count: model.count ?? 1
                 unread: model.unread ?? false
-                status: model.status ?? (root.replyDraftThreads[model.threadId] ? "draft" : model.noReply ? "noReply" : "")
+                readonly property var sendRow: root.sendRows[model.threadId] ?? null
+                status: model.status ?? sendRow?.status ?? (root.replyDraftThreads[model.threadId] ? "draft" : model.noReply ? "noReply" : "")
+                seconds: sendRow?.seconds ?? -1
+                live: sendRow?.live ?? true
+                statusMotion: !root.plainRows
                 dimReadThreads: root.dimReadThreads
                 automated: model.automated ?? false
                 attachment: model.attachment ?? false
@@ -754,6 +803,7 @@ T.Control {
                 property bool pooled: false
                 ListView.onPooled: {
                     pooled = true
+                    stopSlide()
                     if (rowSwipe.row === threadRow) rowSwipe.release()
                 }
                 ListView.onReused: {
@@ -761,11 +811,15 @@ T.Control {
                     leave.stop()
                     enter.stop()
                     slide.stop()
+                    stopSlide()
                     opacity = 1
                     fold = 1
                     shift.y = 0
                     placedY = NaN
+                    movedFrom = NaN
+                    Qt.callLater(notePlace)
                 }
+                Component.onCompleted: Qt.callLater(notePlace)
                 photoSource: resolver.item?.source ?? ""
                 Loader {
                     id: resolver
@@ -824,13 +878,29 @@ T.Control {
                     easing.type: Easing.BezierSpline
                     easing.bezierCurve: Theme.easing.standard
                 }
+                // Where the view placed the row, for the moves that follow. A row placed where it
+                // was made (the first row, at 0) has no change to note it: it is noted after.
+                property real placedY: NaN
+                function notePlace() { if (isNaN(placedY)) placedY = y }
+                // rowMotion: where the row was before the change. The view can place a row more
+                // than once while it lays the change out; the row slides once, from there to
+                // where the layout leaves it.
+                property real movedFrom: NaN
+                function flip() {
+                    const dy = movedFrom - y
+                    movedFrom = NaN
+                    if (dy !== 0) slideFrom(dy)
+                }
                 // A filter turned on: the rows that stay slide up into place. The view has put
                 // them there; the shift only draws them from where they were.
-                property real placedY: NaN
                 onYChanged: {
                     if (root.filterMotion && y < placedY) {
                         shift.y += placedY - y
                         slide.restart()
+                    } else if (root.rowMotion && !isNaN(placedY) && isNaN(movedFrom)) {
+                        movedFrom = placedY
+                        Qt.callLater(flip)
+                        root.rowsMoved()
                     }
                     placedY = y
                 }

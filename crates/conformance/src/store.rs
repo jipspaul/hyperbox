@@ -31,6 +31,8 @@ pub struct FailingStore {
     pub rename_write_hook: Option<Box<dyn Fn(bool) + Send>>,
     /// The next `remote_ids` fails (a crash before the sweep).
     pub remote_ids_fail_once: Arc<Mutex<bool>>,
+    /// `remove_account` fails (a full disk while an Account is removed).
+    pub remove_fails: Arc<Mutex<bool>>,
 }
 
 impl Default for FailingStore {
@@ -49,6 +51,7 @@ impl FailingStore {
             flags_write_hook: None,
             rename_write_hook: None,
             remote_ids_fail_once: Arc::default(),
+            remove_fails: Arc::default(),
         }
     }
 
@@ -147,6 +150,9 @@ impl Store for FailingStore {
         self.inner.accounts()
     }
     fn remove_account(&mut self, id: AccountId) -> Result<()> {
+        if *self.remove_fails.lock().unwrap() {
+            return Err(Error::Storage("disk full".into()));
+        }
         self.inner.remove_account(id)
     }
     fn update_accounts(&mut self, a: &[Account]) -> Result<()> {

@@ -25,5 +25,7 @@ ShaderEffect {
     readonly property color color: shadow.color
     readonly property size itemSize: Qt.size(width, height)
 
-    fragmentShader: "shaders/boxshadow.frag.qsb"
+    // Resolved here: a ShaderEffect resolves a relative shader URL against the file that makes it,
+    // which need not be in this folder.
+    fragmentShader: Qt.resolvedUrl("shaders/boxshadow.frag.qsb")
 }

@@ -19,6 +19,9 @@
 //! (`HYPERBOX_BLESS=<id>`: each home of the client; `all`: every home), and the other homes are
 //! still checked. Compare a written file with what the app shows before you commit it. The support matrix in docs/adr/0027 is made from `CLIENTS`: a
 //! failing `the_support_matrix_is_in_the_adr` prints the table to paste.
+//!
+//! Unix only: The scan reads Linux and macOS homes only (docs/adr/0027); its fixtures use Unix links and modes.
+#![cfg(unix)]
 
 use hyperbox_migrate::{
     CLIENTS, FoundAccount, FoundApp, Install, Location, MailClient, Platform, Roots, ScanProblem,

@@ -122,6 +122,7 @@ pub fn logs_folder() -> String {
 }
 
 /// The kernel's name, release and machine, as `uname -srm` prints them.
+#[cfg(unix)]
 fn kernel() -> String {
     // SAFETY: `uname` fills the zeroed struct; each field is a NUL-terminated string.
     unsafe {
@@ -137,6 +138,13 @@ fn kernel() -> String {
             field(&name.machine)
         )
     }
+}
+
+/// The kernel as `uname -srm` would name it: `Windows_NT 10.0.<build> x86_64`.
+#[cfg(windows)]
+fn kernel() -> String {
+    let version = hyperbox_desktop::info::os_version().unwrap_or_default();
+    format!("Windows_NT {version} {}", std::env::consts::ARCH)
 }
 
 fn qt_version() -> String {

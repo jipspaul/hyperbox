@@ -63,6 +63,17 @@ QtObject {
         return text.length < 90 ? text : text.slice(0, 40) + "…" + text.slice(-40)
     }
 
+    // A file name as a left-to-right row shows it. An Arabic or Hebrew name reads right to left
+    // in its own isolate, and its extension stays on the right: "ملاحظات.txt", never
+    // "txt.ملاحظات". Other names are as they are.
+    function fileName(name) {
+        const text = String(name ?? "")
+        if (!/[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff]/.test(text)) return text
+        const dot = text.lastIndexOf(".")
+        const base = dot > 0 ? text.slice(0, dot) : text
+        return "\u200e\u2068" + base + "\u2069" + (dot > 0 ? text.slice(dot) : "")
+    }
+
     // A file size as "84 KB" (1 KB = 1024 bytes), with a no-break space before the unit.
     function size(bytes) {
         const units = ["B", "KB", "MB", "GB"]

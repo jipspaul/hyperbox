@@ -1,5 +1,6 @@
 //! The color rules, for one theme: text contrast (AAA), non-text
-//! contrast, state steps, the search highlight, skeletons, and the Account dot separation.
+//! contrast, state steps, the search highlight, skeletons, the Account dot separation, the send
+//! edges on a message card and on the pill, and the failed banner's tint on a message card.
 //! The System theme runs them on the palette it makes from the desktop.
 
 use std::collections::BTreeMap;
@@ -186,6 +187,22 @@ const NON_TEXT_GROUNDS: [&str; 11] = [
     "surface-raised-selected",
 ];
 
+/// The grounds of a message card: classic, islands and inverted islands.
+pub const CARDS: [&str; 3] = ["surface-card", "island-card", "inverted-island-card"];
+/// The grounds of a send edge: every card, and surface-raised, the ground of the pill that shows
+/// the send when its card does not.
+pub const EDGE_GROUNDS: [&str; 4] = [CARDS[0], CARDS[1], CARDS[2], "surface-raised"];
+/// The edges of a message that waits to send or that Hyperbox could not send, each with the color
+/// it shows at an alpha of its own: non-text marks that must show on the card and on the pill.
+pub const SEND_EDGES: [(&str, &str); 2] = [
+    ("send-edge-still", "accent-solid"),
+    ("send-edge-failed", "danger"),
+];
+/// The fill of the banner in a message that Hyperbox could not send.
+pub const SEND_TINT: &str = "send-failed-tint";
+/// The text of that banner: its label and buttons.
+pub const TINT_TEXT: [&str; 2] = ["fg", "fg-muted"];
+
 /// The Account dots and the colors they must stay apart from.
 pub const DOTS: [&str; 4] = ["acct-1", "acct-2", "acct-3", "acct-4"];
 /// The account colors a person picks beyond the four dots (AccountMark README). Twelve colors
@@ -234,6 +251,64 @@ impl Palette<'_> {
         grounds.iter().try_fold(f64::INFINITY, |worst, g| {
             Ok(worst.min(contrast(fg, self.rgb(g)?)))
         })
+    }
+
+    /// The lowest contrast of the translucent `token`, drawn over any of `grounds`, against that
+    /// ground.
+    pub fn worst_over(&self, token: &str, grounds: &[&str]) -> Result<f64, Error> {
+        let c = self.get(token)?;
+        grounds.iter().try_fold(f64::INFINITY, |worst, g| {
+            let ground = self.rgb(g)?;
+            Ok(worst.min(contrast(over(c.srgb(), c.alpha, ground), ground)))
+        })
+    }
+
+    /// The lowest contrast of any of `texts` on the translucent `layer` drawn over any of
+    /// `grounds`.
+    pub fn worst_on(&self, texts: &[&str], layer: &str, grounds: &[&str]) -> Result<f64, Error> {
+        let c = self.get(layer)?;
+        grounds.iter().try_fold(f64::INFINITY, |worst, g| {
+            let ground = over(c.srgb(), c.alpha, self.rgb(g)?);
+            texts.iter().try_fold(worst, |worst, text| {
+                Ok(worst.min(contrast(self.rgb(text)?, ground)))
+            })
+        })
+    }
+
+    /// One line for each ground in [`EDGE_GROUNDS`] that the send edge `edge`, which shows
+    /// `source`, does not show on. It needs 3:1 there, or as much as the opaque source shows where
+    /// that is less. The audit keeps the sources at 3:1 on surface-card and surface-raised, but it
+    /// has no rule for the island cards, and a theme can set those: on such a card no alpha gives
+    /// 3:1, and the edge only must not show less than its source.
+    pub fn edge_fails(&self, edge: &str, source: &str) -> Result<Vec<String>, Error> {
+        let mut fails = Vec::new();
+        for ground in EDGE_GROUNDS {
+            let ratio = self.worst_over(edge, &[ground])?;
+            let need = NON_TEXT.min(self.worst(source, &[ground])?);
+            if ratio < need {
+                fails.push(format!("{edge} on {ground} {ratio:.2} < {need:.2}"));
+            }
+        }
+        Ok(fails)
+    }
+
+    /// One line for each card and text of the failed banner that the banner's tint takes below
+    /// AAA. Where the text is already below AAA on the bare card (an island card that a theme
+    /// sets: the audit has no other rule for it), the tint must not lower it at all.
+    pub fn tint_fails(&self) -> Result<Vec<String>, Error> {
+        let mut fails = Vec::new();
+        for card in CARDS {
+            for text in TINT_TEXT {
+                let ratio = self.worst_on(&[text], SEND_TINT, &[card])?;
+                let need = AAA.min(self.worst(text, &[card])?);
+                if ratio < need {
+                    fails.push(format!(
+                        "{text} on {SEND_TINT} over {card} {ratio:.2} < {need:.2}"
+                    ));
+                }
+            }
+        }
+        Ok(fails)
     }
 }
 
@@ -289,6 +364,10 @@ pub fn audit(colors: &ThemeColors) -> Result<Vec<String>, Error> {
             fails.push(format!("skeleton {s} on {g}: full {full:.2} low {low:.2}"));
         }
     }
+    for (edge, source) in SEND_EDGES {
+        fails.extend(p.edge_fails(edge, source)?);
+    }
+    fails.extend(p.tint_fails()?);
     // Text keeps its order: fg, then fg-muted, then fg-subtle, each further from the text color.
     let dark = p.get("canvas")?.l < 0.5;
     let l = |t: &str| p.get(t).map(|c| if dark { c.l } else { 1.0 - c.l });
@@ -375,5 +454,110 @@ mod tests {
             fails.iter().any(|f| f.starts_with("fg-subtle worst")),
             "{fails:#?}"
         );
+    }
+
+    /// A send edge too faint to see on a card or on the pill, and a tint too strong for the
+    /// banner's text, fail.
+    #[test]
+    fn faint_send_edges_and_strong_tints_are_reported() {
+        let tokens = crate::load(&crate::default_tokens_path()).unwrap();
+        for theme in tokens.theme_ids() {
+            let mut colors = tokens.colors(theme).unwrap();
+            for (token, alpha) in [
+                ("send-edge-still", 0.3),
+                ("send-edge-failed", 0.3),
+                ("send-failed-tint", 0.9),
+            ] {
+                let c = Palette(&colors).get(token).unwrap().with_alpha(alpha);
+                colors.insert(token.into(), c.to_string());
+            }
+            let fails = audit(&colors).unwrap();
+            for rule in [
+                "send-edge-still on surface-card",
+                "send-edge-still on surface-raised",
+                "send-edge-failed on inverted-island-card",
+                "fg-muted on send-failed-tint over island-card",
+            ] {
+                assert!(
+                    fails.iter().any(|f| f.starts_with(rule)),
+                    "{theme}: {rule}: {fails:#?}"
+                );
+            }
+        }
+    }
+
+    /// A theme can set an island card that holds the accent and danger below 3:1 and the banner's
+    /// text below AAA: no other rule reads that card. There the send rules ask only what the card
+    /// allows. Opaque edges and a clear tint pass; an edge that shows less than its source, or a
+    /// tint that lowers the text, still fails, and needs the card's own contrast.
+    #[test]
+    fn an_edited_card_asks_only_what_it_allows() {
+        let tokens = crate::load(&crate::default_tokens_path()).unwrap();
+        let mut colors = tokens.colors("dark").unwrap();
+        colors.insert("island-card".into(), "oklch(0.6000 0 0)".into());
+        let card = ["island-card"];
+        let with = |colors: &ThemeColors, token: &str, alpha: f64| {
+            let mut colors = colors.clone();
+            let c = Palette(&colors).get(token).unwrap().with_alpha(alpha);
+            colors.insert(token.into(), c.to_string());
+            colors
+        };
+        let mut clear = with(&colors, SEND_TINT, 0.0);
+        for (edge, source) in SEND_EDGES {
+            let ratio = Palette(&colors).worst(source, &card).unwrap();
+            assert!(ratio < NON_TEXT, "{source} at {ratio:.2} on the card");
+            clear = with(&clear, edge, 1.0);
+        }
+        for text in TINT_TEXT {
+            let ratio = Palette(&colors).worst(text, &card).unwrap();
+            assert!(ratio < AAA, "{text} at {ratio:.2} on the card");
+        }
+        assert_eq!(audit(&clear).unwrap(), Vec::<String>::new());
+
+        for (edge, source) in SEND_EDGES {
+            let faint = with(&clear, edge, 0.5);
+            let need = Palette(&faint).worst(source, &card).unwrap();
+            let fails = Palette(&faint).edge_fails(edge, source).unwrap();
+            assert!(
+                fails
+                    .iter()
+                    .any(|f| f.starts_with(&format!("{edge} on island-card "))
+                        && f.ends_with(&format!("< {need:.2}"))),
+                "{edge}: {fails:#?}"
+            );
+        }
+        let tinted = with(&clear, SEND_TINT, 0.1);
+        let need = Palette(&tinted).worst("fg-muted", &card).unwrap();
+        let fails = Palette(&tinted).tint_fails().unwrap();
+        assert!(
+            fails.iter().any(
+                |f| f.starts_with("fg-muted on send-failed-tint over island-card ")
+                    && f.ends_with(&format!("< {need:.2}"))
+            ),
+            "{fails:#?}"
+        );
+    }
+
+    /// The send shell draws a card's or a popover's shadow with fixed shader inputs: at most two
+    /// blur layers, one ring and one top highlight. Every other palette's shadows are these with
+    /// other colors (`system::follow`).
+    #[test]
+    fn shadow_levels_fit_the_shell() {
+        use crate::shadow::{self, Layer};
+        let tokens = crate::load(&crate::default_tokens_path()).unwrap();
+        for theme in tokens.theme_ids() {
+            let shadows = tokens.shadows(theme).unwrap();
+            for level in ["shadow-card", "shadow-popover"] {
+                let layers = shadow::parse(&shadows[level]).unwrap();
+                let count = |kind: fn(&Layer) -> bool| layers.iter().filter(|l| kind(l)).count();
+                let blurs = count(|l| matches!(l, Layer::Blur(_)));
+                let rings = count(|l| matches!(l, Layer::Ring { .. }));
+                let highlights = count(|l| matches!(l, Layer::Highlight { .. }));
+                assert!(
+                    blurs <= 2 && rings <= 1 && highlights <= 1,
+                    "{theme} {level}: {blurs} blurs, {rings} rings, {highlights} highlights"
+                );
+            }
+        }
     }
 }

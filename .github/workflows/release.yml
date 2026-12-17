@@ -252,6 +252,8 @@ jobs:
   # packages for Apple silicon. Qt comes from Qt's own builds (the same 6.12.0 as Linux). The app
   # is signed with the certificate in the "release" environment (docs/release.md): Hyperbox's
   # self-signed one now, a Developer ID with notarization later; without it, ad hoc.
+  # RUNNER_MACOS_ARM64 = hyperbox-mac runs it on the Mac mini (docs/release.md): no queue for a
+  # GitHub Mac, and its target folder, Qt and tools stay between runs.
   build-macos:
     needs: prepare
     strategy:
@@ -275,10 +277,21 @@ jobs:
       SCCACHE_GHA_ENABLED: "true"
       CARGO_BUILD_RUSTC_WRAPPER: sccache
       RUSTC_WRAPPER: sccache
+      QT_VERSION: 6.12.0
     steps:
       - uses: actions/checkout@v4
+      # The checkout cleans its folder, so the warm target folder lives outside it, one for each
+      # Qt version: cargo does not compile cxx-qt's C++ again when Qt changes (CLAUDE.md). The
+      # warm target folder holds every unchanged crate; sccache's GitHub cache would only add
+      # downloads over the Mac's home line.
+      - name: Self-hosted runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          echo "CARGO_TARGET_DIR=$HOME/hyperbox-target/qt-$QT_VERSION" >> "$GITHUB_ENV"
+          echo "SCCACHE_GHA_ENABLED=false" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment != 'self-hosted'
         with:
           key: macos-${{ matrix.arch }}
           cache-targets: false
@@ -288,25 +301,43 @@ jobs:
         with:
           version: "v0.21.0"
       - name: Qt
+        if: runner.environment != 'self-hosted'
         uses: jurplel/install-qt-action@v4
         with:
-          version: 6.12.0
+          version: ${{ env.QT_VERSION }}
           host: mac
           target: desktop
           arch: clang_64
           modules: qtpdf qtpositioning qtmultimedia qtshadertools
           cache: true
+      # The same Qt on the Mac mini, installed once and kept.
+      - name: Qt (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          qt="$HOME/Qt/$QT_VERSION/macos"
+          if [ ! -x "$qt/bin/qmake" ]; then
+            python3 -m venv "$HOME/.venvs/aqt"
+            "$HOME/.venvs/aqt/bin/pip" install --quiet aqtinstall
+            "$HOME/.venvs/aqt/bin/aqt" install-qt mac desktop "$QT_VERSION" clang_64 -O "$HOME/Qt" \
+              -m qtpdf qtpositioning qtmultimedia qtshadertools
+          fi
+          echo "QT_ROOT_DIR=$qt" >> "$GITHUB_ENV"
       # vpk 1.3.39-g8d2844f runs on the .NET 10 runtime.
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
+      # Each tool only when it is missing: the Mac mini keeps them. dmgbuild goes in a venv
+      # (Homebrew's Python refuses pip --user).
       - name: Tools
         run: |
-          brew install icu4c
-          python3 -m pip install --user dmgbuild
-          dotnet tool install -g vpk --version 1.3.39-g8d2844f
+          [ -d "$(brew --prefix)/opt/icu4c" ] || brew install icu4c
+          venv="$HOME/.venvs/dmgbuild"
+          [ -x "$venv/bin/dmgbuild" ] || { python3 -m venv "$venv" && "$venv/bin/pip" install --quiet dmgbuild; }
+          vpk="1.3.39-g8d2844f"
+          dotnet tool list -g | grep -q "^vpk *$vpk " ||
+            dotnet tool install -g vpk --version "$vpk" || dotnet tool update -g vpk --version "$vpk"
           echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
-          echo "$(python3 -m site --user-base)/bin" >> "$GITHUB_PATH"
+          echo "$venv/bin" >> "$GITHUB_PATH"
       # The signing certificate (a base64 .p12) in a keychain of this run. Hyperbox's self-signed
       # certificate gives every release the same designated requirement, so the keychain items
       # and the permissions (notifications, login item) stay with the app after an update; an
@@ -336,7 +367,9 @@ jobs:
           # codesign: in the list, or codesign cannot use the key without a prompt
           # (errSecInternalComponent).
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
-          security list-keychain -d user -s "$keychain" login.keychain-db
+          # Added in front of the user's list, not in place of it: on the Mac mini the runner is the
+          # owner's own account.
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
           # No -v: a self-signed certificate is not trusted ("CSSMERR_TP_NOT_TRUSTED"), and
           # codesign signs with it all the same. The identity is the certificate's SHA-1 hash.
           identities=$(security find-identity -p codesigning "$keychain")
@@ -376,6 +409,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "v$VERSION" files/* --repo "$GITHUB_REPOSITORY" --clobber
+      # The Mac mini has no Node of its own (GitHub's Macs do) for posthog-cli.
+      - uses: actions/setup-node@v4
+        if: ${{ !inputs.dry_run && runner.environment == 'self-hosted' }}
+        with:
+          node-version: 24
       # The symbols of this build's binary (line tables), so PostHog names the frames of the crash
       # and hang stacks it sends (docs/adr/0026). posthog-cli matches them by the build ID (ELF) or
       # the UUID (dSYM). Without the key, stacks of this release show addresses only.
@@ -392,6 +430,11 @@ jobs:
           fi
           npm install -g @posthog/cli@0.20.2
           posthog-cli symbol-sets upload --directory dist/symbols --release-name hyperbox --release-version "$VERSION"
+      # The Mac mini keeps no signing key after a run (deleting the keychain also takes it out of
+      # the search list).
+      - name: Remove the signing keychain
+        if: always() && runner.environment == 'self-hosted'
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
       - uses: actions/upload-artifact@v4
         with:
           name: sums-macos-${{ matrix.arch }}
@@ -404,9 +447,127 @@ jobs:
           path: files/
           if-no-files-found: error
 
+  # Windows, built on Linux (docs/adr/0028): the cross toolchain of packaging/windows/cross-setup.sh,
+  # then packaging/windows/build.sh makes Setup.exe and the update packages, signed when the
+  # "release" environment has a certificate.
+  build-windows:
+    needs: prepare
+    name: build (windows-x86_64)
+    runs-on: ${{ vars.RUNNER_X64 || 'ubuntu-latest' }}
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    environment: ${{ needs.prepare.outputs.secrets == 'true' && 'release' || '' }}
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      HYPERBOX_GOOGLE_CLIENT_ID: ${{ secrets.HYPERBOX_GOOGLE_CLIENT_ID }}
+      HYPERBOX_GOOGLE_CLIENT_SECRET: ${{ secrets.HYPERBOX_GOOGLE_CLIENT_SECRET }}
+      HYPERBOX_MICROSOFT_CLIENT_ID: ${{ secrets.HYPERBOX_MICROSOFT_CLIENT_ID }}
+      HYPERBOX_LOGO_DEV_TOKEN: ${{ secrets.HYPERBOX_LOGO_DEV_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-x86_64
+          cache-targets: false
+      # The build tools (moc, rcc, qmlcachegen, qsb) come from the Linux Qt of the same version.
+      - name: Qt for Linux (the build tools)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: 6.12.0
+          host: linux
+          target: desktop
+          arch: linux_gcc_64
+          modules: qtshadertools
+          cache: true
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld llvm p7zip-full osslsigncode
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-xwin
+      # vpk 1.3.39-g8d2844f runs on the .NET 10 runtime.
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: vpk
+        run: |
+          dotnet tool install -g vpk --version 1.3.39-g8d2844f
+          echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+      - name: Qt for Windows (cache)
+        uses: actions/cache@v4
+        with:
+          path: ~/qt-win/download
+          key: qt-win-6.12.0-${{ hashFiles('packaging/windows/cross-setup.sh') }}
+      - name: Cross toolchain
+        run: packaging/windows/cross-setup.sh "$QT_ROOT_DIR" "$HOME/qt-win"
+      # The code signing certificate (a base64 PKCS #12) and its password. Hyperbox's self-signed
+      # certificate for now: every file is signed, but no PC trusts it yet, so SmartScreen still
+      # warns. A trusted certificate (SignPath, Certum) replaces it.
+      - name: Signing
+        env:
+          WINDOWS_CERTIFICATE_PFX: ${{ secrets.WINDOWS_CERTIFICATE_PFX }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          if [ -z "$WINDOWS_CERTIFICATE_PFX" ]; then
+            echo "::warning::no signing certificate: the Windows release is unsigned"
+            exit 0
+          fi
+          umask 077
+          echo "$WINDOWS_CERTIFICATE_PFX" | base64 --decode > "$RUNNER_TEMP/windows.pfx"
+          printf '%s' "$WINDOWS_CERTIFICATE_PASSWORD" > "$RUNNER_TEMP/windows.pfx.password"
+          echo "WINDOWS_SIGN_PFX=$RUNNER_TEMP/windows.pfx" >> "$GITHUB_ENV"
+          echo "WINDOWS_SIGN_PASSWORD_FILE=$RUNNER_TEMP/windows.pfx.password" >> "$GITHUB_ENV"
+      - name: Build
+        env:
+          HYPERBOX_VERSION: ${{ needs.prepare.outputs.version }}
+          PREVIOUS_RELEASES: https://github.com/${{ github.repository }}
+        run: CROSS="$HOME/qt-win" packaging/windows/build.sh
+      - name: Remove the key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/windows.pfx" "$RUNNER_TEMP/windows.pfx.password"
+      - name: The release files
+        run: |
+          mkdir files
+          for f in dist/windows/*; do
+            case "$(basename "$f")" in
+              *-Portable.zip) continue ;;
+              *.nupkg) [[ "$(basename "$f")" == Hyperbox-"$VERSION"-* ]] || continue ;;
+            esac
+            cp "$f" files/
+          done
+          (cd files && sha256sum -- * | tee "../dist/SHA256SUMS-windows-x86_64")
+      # Publish does not wait for this job, so the release may be out already. The sums go up as
+      # their own file: SHA256SUMS can be written before this job ends.
+      - name: Upload to the release
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp dist/SHA256SUMS-windows-x86_64 files/
+          gh release upload "v$VERSION" files/* --repo "$GITHUB_REPOSITORY" --clobber
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sums-windows-x86_64
+          path: dist/SHA256SUMS-windows-x86_64
+          if-no-files-found: error
+      - if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86_64
+          path: files/
+          if-no-files-found: error
+
+  # Linux and macOS must build. Publish does not wait for Windows: a slow or failed Windows build
+  # never holds the release back. The Windows job adds its files (and its own SHA256SUMS file)
+  # to the release when it ends, and the run shows a failure.
   publish:
     needs: [prepare, build, build-macos]
-    if: ${{ !inputs.dry_run }}
+    if: ${{ !inputs.dry_run && !cancelled() && needs.prepare.result == 'success' && needs.build.result == 'success' && needs.build-macos.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

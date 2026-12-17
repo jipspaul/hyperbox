@@ -683,7 +683,7 @@ main() {
     case "$(uname -s)" in
         Linux) os=linux ;;
         Darwin) os=macos ;;
-        *) err "Hyperbox does not run on $(uname -s)." "It runs on Linux and macOS." ;;
+        *) err "This installer does not run on $(uname -s)." "It installs Hyperbox on Linux and macOS. On Windows, download the installer from https://hyperbox.email/download." ;;
     esac
     case "$(uname -m)" in
         x86_64 | amd64) arch=x86_64 ;;

@@ -18,8 +18,10 @@ pub(crate) struct Imported {
 }
 
 /// Fills in what the person has not set: the name of the Account's own address, the aliases
-/// with their names, and the signatures. Nothing the person set changes.
-pub(crate) fn import(account: &mut Account, list: &[Imported]) {
+/// with their names, and the signatures. Nothing the person set changes. Gives the number of
+/// signatures it set.
+pub(crate) fn import(account: &mut Account, list: &[Imported]) -> usize {
+    let mut signatures = 0;
     for entry in list {
         let own = entry.primary || entry.address.eq_ignore_ascii_case(&account.address);
         if own {
@@ -57,8 +59,12 @@ pub(crate) fn import(account: &mut Account, list: &[Imported]) {
                     above_quote: true,
                 },
             );
+            if sender::stored_signature(account, &address).is_some() {
+                signatures += 1;
+            }
         }
     }
+    signatures
 }
 
 impl Service {
@@ -233,11 +239,20 @@ impl Service {
                 signature: s.signature,
             })
             .collect();
+        let mut signatures = 0;
         self.change_account(id, |a| {
-            import(a, &list);
+            signatures = import(a, &list);
             Ok(())
         })
-        .await
+        .await?;
+        // Gmail's signatures count as made in Hyperbox: the snapshot's count includes them.
+        for _ in 0..signatures {
+            crate::analytics::used(
+                hyperbox_analytics::Feature::SignatureCreate,
+                hyperbox_analytics::Via::Import,
+            );
+        }
+        Ok(())
     }
 }
 
@@ -270,7 +285,8 @@ mod tests {
                 "<div>Sales <b>team</b></div>",
             ),
         ];
-        import(&mut account, &list);
+        // The empty one is not a signature.
+        assert_eq!(import(&mut account, &list), 2);
         assert_eq!(
             sender::sender_name(&account).as_deref(),
             Some("Hossam Ahmed")
@@ -293,7 +309,7 @@ mod tests {
 
         // A second import changes nothing the person has.
         sender::set_sender_name(&mut account, "Hossam");
-        import(&mut account, &list);
+        assert_eq!(import(&mut account, &list), 0);
         assert_eq!(sender::sender_name(&account).as_deref(), Some("Hossam"));
         assert_eq!(account.identities.len(), 2);
     }

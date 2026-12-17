@@ -249,6 +249,8 @@ Item {
               },
               then: () => {
                   check(shell.newTotal === 0, "no new mail is left, got " + shell.newTotal)
+                  // The Dock badge's other count: a look clears new mail, not unread mail.
+                  check(shell.unreadTotal > 0 && shell.unreadTotal === shell.nav.unified, "the unread count stays, got " + shell.unreadTotal)
                   test.list.listView.forceActiveFocus(Qt.TabFocusReason)
                   test.keys(Qt.Key_F6)
               } },

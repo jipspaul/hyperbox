@@ -7,18 +7,18 @@ Open the report on [GitHub](https://github.com/daedlock/hyperbox/issues/new?temp
 ## What to tell us
 
 - The Hyperbox version. Open **Settings → About**. The first line of the log also shows it.
-- How you installed Hyperbox: the AppImage (the install script or a download), the AUR package `hyperbox-bin`, or a source build.
-- Your distribution and your desktop (for example, Fedora 43 and GNOME on Wayland).
+- How you installed Hyperbox: the AppImage (the install script or a download), the AUR package `hyperbox-bin`, the macOS DMG, the Windows installer, or a source build.
+- Your system and its version: your distribution and your desktop (for example, Fedora 43 and GNOME on Wayland), your macOS version, or your Windows version.
 - The type of the account: Gmail, Microsoft (Outlook or Microsoft 365), Fastmail, iCloud, Yahoo, Proton Mail Bridge, or another IMAP server. Do not give the address.
 - The steps that cause the problem, what you expected, and what Hyperbox did.
 
 ## Where the files are
 
-Each profile has its own folder. The release app (the AppImage, the AUR package, a release build) and a debug build (the Devel profile) never share files.
+Each profile has its own folder. The release app (the AppImage, the AUR package, the macOS app, the Windows app, a release build) and a debug build (the Devel profile) never share files.
 
 | Profile | Folder |
 | --- | --- |
-| Release app | `~/.hyperbox/logs/` |
+| Release app | `~/.hyperbox/logs/` (on Windows: `%USERPROFILE%\.hyperbox\logs\`) |
 | Debug build (Devel profile) | `~/.hyperbox-devel/logs/` |
 | `HYPERBOX_HOME` is set | `$HYPERBOX_HOME/logs/` |
 
@@ -27,12 +27,12 @@ The folder holds these files:
 - `hyperbox.log`: the log of the current and the last starts. At 1 MiB it becomes `hyperbox.log.1`, and Hyperbox keeps 3 old files (`hyperbox.log.1` to `hyperbox.log.3`).
 - `crash-<date>-<time>.txt`: one crash report for each panic, with the message, the place in the code, a backtrace, the version and your system. Hyperbox keeps the 5 newest reports. When Hyperbox stopped suddenly, attach the newest report.
 - `hang-<date>-<time>.txt`: one hang report each time the window did not answer for 5 seconds, with the version, your system, the stack of the window's thread and the state of each thread. When the window answers again, the report says after how long. Hyperbox keeps the 5 newest reports. When Hyperbox froze, attach the newest report.
-- `native-<number>.txt`: the stack of a crash in the C++ parts (Qt), when Hyperbox ended with a signal such as a segmentation fault. The log at the next start shows it frame by frame. When Hyperbox stopped suddenly and no `crash-` report is new, attach the newest one.
+- `native-<number>.txt`: the stack of a crash in the C++ parts (Qt), when Hyperbox ended with a signal such as a segmentation fault (on Windows: an unhandled exception). The log at the next start shows it frame by frame. When Hyperbox stopped suddenly and no `crash-` report is new, attach the newest one.
 - The `.stack` and `modules-<number>.txt` files hold the same stacks as addresses and the list of loaded libraries; they hold no mail data.
 
 The log also has the messages of Qt, of the QML user interface and of the mail reader's web engine (their lines show `qt:`).
 
-Hyperbox also writes each log line to stderr. When your desktop starts Hyperbox, these lines go to the journal: `journalctl --user -b | grep -i hyperbox`.
+Hyperbox also writes each log line to stderr. On Linux, when your desktop starts Hyperbox, these lines go to the journal: `journalctl --user -b | grep -i hyperbox`.
 
 ## Get more detail
 
@@ -45,7 +45,7 @@ The `RUST_LOG` environment variable sets how much Hyperbox logs. The default is 
    RUST_LOG=debug hyperbox
    ```
 
-   For the AppImage, use the path of the file, for example `RUST_LOG=debug ~/Applications/Hyperbox.AppImage`. For a source build, use `RUST_LOG=debug python3 tools/hb.py run`.
+   For the AppImage, use the path of the file, for example `RUST_LOG=debug ~/Applications/Hyperbox.AppImage`. On Windows, in PowerShell: `$env:RUST_LOG="debug"; & "$env:LOCALAPPDATA\Hyperbox\current\hyperbox.exe"`. For a source build, use `RUST_LOG=debug python3 tools/hb.py run`.
 3. Do the steps that cause the problem again.
 4. Quit Hyperbox and attach `hyperbox.log`.
 

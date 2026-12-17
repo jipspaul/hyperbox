@@ -17,6 +17,9 @@ import Hyperbox.Ui
 // workspace-off, workspace-off-admin, gmail-calendar (the board's calendar),
 // gmail-calendar-refused, gmail-calendar-refused-admin, gmail-calendar-connected, ownapp,
 // ownapp-read, ownapp-read-steps, ownapp-bad, ownapp-web, ownapp-testing.
+// A state that ends in "-off" runs with Hyperbox's own Google sign-in off, as the app ships until
+// Google's security review ends: welcome-off, welcome-tip-off (the Gmail button's tooltip),
+// google-off (the chooser's Gmail), google-typed-off, no-2sv-off, gmail-calendar-off.
 Item {
     id: test
     property bool busy: true
@@ -25,12 +28,15 @@ Item {
 
     readonly property string out: Qt.application.arguments.filter(a => !a.startsWith("-qmljsdebugger="))[2]
     // The state; a theme at the end of the name ("-dark", "-system-light") and a size are not part of it.
-    readonly property string scenario: out.replace(/^.*\//, "").replace(/\.png$/, "").replace(/-(system-)?(dark|light)$/, "").replace(/-\d+x\d+$/, "")
+    readonly property string state: out.replace(/^.*\//, "").replace(/\.png$/, "").replace(/-(system-)?(dark|light)$/, "").replace(/-\d+x\d+$/, "")
+    readonly property bool signInOff: state.endsWith("-off")
+    readonly property string scenario: state.replace(/-off$/, "")
 
     AddAccount {
         id: flow
         anchors.fill: parent
         firstRun: test.scenario !== "adding"
+        googleSignIn: !test.signInOff
     }
 
     function server(host, port) { return { host: host, port: port, security: "tls" } }
@@ -147,6 +153,7 @@ Item {
             flow.find()
             break
         case "google": flow.pick("google"); break
+        case "welcome-tip": flow.googleButton.tooltipShown = true; break
         case "google-typed": googleTyped("you@gmail.com"); break
         case "google-workspace": googleTyped("sam@studio.example"); break
         case "another-ownapp":
@@ -173,7 +180,7 @@ Item {
         case "no-2sv":
         case "no-2sv-limit":
             googleTyped("you@gmail.com")
-            flow.refusedBy = scenario === "no-2sv-limit" ? "limit" : "none"
+            flow.refusedBy = scenario === "no-2sv-limit" ? "limit" : flow.noRefusal
             flow.useAppPassword()
             break
         case "workspace-off":
@@ -182,7 +189,7 @@ Item {
             flow.refusedBy = scenario === "workspace-off-admin" ? "admin" : "none"
             flow.useAppPassword()
             break
-        case "gmail-calendar": appPasswordSaved("you@gmail.com", "none"); break
+        case "gmail-calendar": appPasswordSaved("you@gmail.com", flow.noRefusal); break
         case "gmail-calendar-refused": appPasswordSaved("you@gmail.com", "limit"); break
         case "gmail-calendar-refused-admin": appPasswordSaved("you@north.example", "admin"); break
         case "gmail-calendar-connected":

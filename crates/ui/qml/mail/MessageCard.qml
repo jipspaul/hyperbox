@@ -17,6 +17,40 @@ T.Control {
     property string email: qsTr("to you")
     property string time
     property string exactTime
+    // ---- Send status: your own message on its way (SendStatus in the time slot) ----
+    // "" shows the time as every card does; sending | retrying | queued | failed | sent | time show
+    // SendStatus in its place. It is made the first time a card has one and kept, so a thread of
+    // other mail makes nothing more per card.
+    property string sendStatus: ""
+    // The Date that left, in Unix seconds: the time status shows it as every card shows its time
+    // (`time` and `exactTime` when it is 0).
+    property real sendTime: 0
+    // The status's plane holds still (a shell carries the card: its bob starts at the landing). It
+    // also stops when the edge's light is capped (an idle window).
+    property bool sendCapped: false
+    property Item sendStatusItem: null
+    function showSendStatus() {
+        headerTime.visible = sendStatus === ""
+        if (sendStatus !== "" && sendStatusItem === null)
+            sendStatusItem = sendStatusView.createObject(headerTime.parent)
+    }
+    onSendStatusChanged: if (ready) showSendStatus()
+    Component {
+        id: sendStatusView
+        SendStatus {
+            objectName: "sendStatus"
+            visible: root.sendStatus !== ""
+            // Its exact width, as the time's Label asks: a layout rounds an implicit width up.
+            Layout.preferredWidth: implicitWidth
+            status: root.sendStatus
+            time: root.sendTime > 0 ? Format.displayTime(root.sendTime) : root.time
+            exactTime: root.sendTime > 0 ? Format.exactTime(root.sendTime) : root.exactTime
+            capped: root.sendCapped || (edgeLight.item?.capped ?? false)
+            hoveredThroughCard: root.collapsed && compactHit.containsMouse
+                && contains(mapFromItem(compactHit, compactHit.mouseX, compactHit.mouseY))
+        }
+    }
+    // ---- end of send status ----
     property bool collapsed: false
     // Closed, keep the body: the one that the last open made, or one the host prepares before a
     // click (the host keeps a few: each HTML page is a Chromium renderer).
@@ -246,6 +280,7 @@ T.Control {
         startBodyFadeIn()
     }
     Component.onCompleted: {
+        if (sendStatus !== "") showSendStatus()
         hydrating = bodyState !== ""
         openness = collapsed ? 0 : 1
         headerOpenness = openness
@@ -467,6 +502,102 @@ T.Control {
         }
     }
 
+    // Sending: your own message's edge light, and the reply slot's fold into the send pill and
+    // back, where the layout changes at once and only the card's surface moves.
+
+    // Your own message on its way: SendEdge's mode ('' | sending | queued | still | failed |
+    // sent). Its light is made from a change to a mode until it has gone, so a send that leaves
+    // while the card shows plays its seal.
+    property string edge: ""
+    onEdgeChanged: if (edge !== "") edgeLight.active = true
+    // The card's surface moves on its own, over its Surface.
+    readonly property bool surfaceMoving: surfaceShell.active
+    // The box went into the send pill (a stage carries it): the slot goes at once, and the
+    // card's surface closes from the height it had on the smooth spring, behind content already
+    // at its end. Call it in the step that sets `reply` to null. `inFlow`: content sits below
+    // the card, so its height closes on the smooth spring instead and that content moves up with
+    // it.
+    function foldReply(inFlow) {
+        const from = surfaceShell.item?.running ? surfaceShell.item.rectNow().height : height
+        replyOpen.stop()
+        replyResize.stop()
+        replyClose.stop()
+        slotMotion.stop()
+        replyRingOut = true
+        replyOpacity = 0
+        if (inFlow && Theme.motionScale > 0) {
+            slotMotion.to = 0
+            slotMotion.start()
+            return
+        }
+        replySpace = 0
+        moveSurface(from)
+    }
+    // The box is back from the send pill (Undo): the slot is there at once, and the surface grows
+    // from `fromHeight`, the card's height before the box came back. Call it in the step that sets
+    // `reply` to the box. `inFlow` as in foldReply.
+    function unfoldReply(fromHeight, inFlow) {
+        const from = surfaceShell.item?.running ? surfaceShell.item.rectNow().height : fromHeight
+        replyOpen.stop()
+        replyResize.stop()
+        replyClose.stop()
+        slotMotion.stop()
+        replyOpacity = 1
+        if (inFlow && Theme.motionScale > 0) {
+            slotMotion.to = replyTarget
+            slotMotion.start()
+            return
+        }
+        replySpace = Qt.binding(() => root.replyTarget)
+        moveSurface(from)
+    }
+    function moveSurface(from) {
+        surfaceShell.active = false
+        if (Theme.motionScale === 0 || Math.round(from) === finalHeight) {
+            ringBack()
+            return
+        }
+        surfaceShell.from = from
+        surfaceShell.active = true
+    }
+    // A fold takes the box away at once: its focus ring goes with it, not over the ring's fade,
+    // and comes back with the focus, or when the box has landed with the focus still in it.
+    property bool replyRingOut: false
+    onReplyFocusChanged: if (replyFocus) replyRingOut = false
+    function ringBack() { if (hasReply && replyFocus) replyRingOut = false }
+    NumberAnimation {
+        id: slotMotion
+        target: root
+        property: "replySpace"
+        duration: Theme.spring.smooth.duration * Theme.motionScale
+        easing.type: Easing.BezierSpline
+        easing.bezierCurve: Theme.spring.smooth.curve
+        onFinished: {
+            if (to === 0) return
+            root.replySpace = Qt.binding(() => root.replyTarget)
+            root.ringBack()
+        }
+    }
+    Connections {
+        target: Theme
+        function onMotionScaleChanged() { if (Theme.motionScale === 0) surfaceShell.item?.finish() }
+    }
+    Loader {
+        id: edgeLight
+        anchors.fill: parent
+        z: 2
+        active: false
+        sourceComponent: SendEdge {
+            mode: root.edge
+            radius: Theme.radiusLg
+            viewport: root.viewport
+            onDarkChanged: if (dark) Qt.callLater(edgeLight.release)
+        }
+        onLoaded: if (item.dark) Qt.callLater(release)
+        function release() { if (item?.dark) active = false }
+        Component.onCompleted: active = root.edge !== "" && root.edge !== "sent"
+    }
+
     background: Item {
         // .hb-msg.is-focus: a collapsed card is one control, so its focus ring goes round the
         // whole card, outside the card shadow (shadow-card paints over it, as in CSS).
@@ -480,7 +611,7 @@ T.Control {
             rings: [{ width: 1, color: Theme.accentSolid }]
             radius: Theme.radiusLg
             opacity: root.replyFocus ? 1 : 0
-            visible: opacity > 0
+            visible: opacity > 0 && !root.replyRingOut
             Behavior on opacity {
                 NumberAnimation {
                     id: ringFade
@@ -488,8 +619,36 @@ T.Control {
                 }
             }
         }
+        // The card's surface while it moves on its own (foldReply, unfoldReply): from the height it
+        // had to the one it has, with the card look at both ends.
+        Loader {
+            id: surfaceShell
+            property real from: 0
+            active: false
+            // After the shell's own signal; a newer motion keeps its shell.
+            function release(shell) {
+                if (!shell || item !== shell || shell.running) return
+                active = false
+                root.ringBack()
+            }
+            sourceComponent: SendShell {
+                id: shell
+                from: Qt.rect(0, 0, root.width, surfaceShell.from)
+                to: Qt.rect(0, 0, root.width, root.finalHeight)
+                fromRadius: Theme.radiusLg
+                toRadius: Theme.radiusLg
+                fromColor: Theme.surfaceCard
+                toColor: Theme.surfaceCard
+                fromLevel: Theme.shadow.card
+                toLevel: Theme.shadow.card
+                spring: Theme.spring.smooth
+                onFinished: Qt.callLater(surfaceShell.release, shell)
+                Component.onCompleted: start()
+            }
+        }
         Surface {
             anchors.fill: parent
+            visible: !root.surfaceMoving
             level: root.draft ? null : Theme.shadow.card
             radius: Theme.radiusLg
             color: root.showActive ? Theme.surfaceCardPressed : root.showHover ? Theme.surfaceCardHover : Theme.surfaceCard
@@ -713,6 +872,7 @@ T.Control {
                     Accessible.role: Accessible.Graphic
                     Accessible.name: qsTr("Unread")
                 }
+                // SendStatus takes its place in this row (showSendStatus).
                 MailTimestamp {
                     id: headerTime
                     // The compact card's click target sits above its header.
@@ -865,7 +1025,8 @@ T.Control {
                                 readonly property var modelData: root.attachments[index] ?? ({ name: "", size: "" })
                                 width: root.narrowFiles ? tileFlow.width : implicitWidth
                                 narrow: root.narrowFiles
-                                inert: root.readOnly
+                                inert: root.readOnly || (modelData.inert ?? false)
+                                note: modelData.note ?? ""
                                 name: modelData.name
                                 size: modelData.size
                                 kind: modelData.kind ?? "other"

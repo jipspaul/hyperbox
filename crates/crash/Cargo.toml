@@ -11,3 +11,7 @@ rust-version.workspace = true
 # of a frame's module by them.
 findshlibs = "0.10"
 libc = "0.2"
+
+# The exception filter, the stack walk and the report file on Windows.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_SystemInformation", "Win32_System_Threading"] }

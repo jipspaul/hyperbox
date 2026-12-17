@@ -94,6 +94,21 @@ impl Platform for Linux {
         cfg!(target_env = "gnu")
     }
 
+    /// The proportional set (PSS) from `/proc`: shared pages count once over the processes
+    /// that share them.
+    fn memory_mb(&self) -> Option<u64> {
+        let text = std::fs::read_to_string("/proc/self/smaps_rollup").ok()?;
+        let kb: u64 = text
+            .lines()
+            .find_map(|l| l.strip_prefix("Pss:"))?
+            .trim()
+            .trim_end_matches("kB")
+            .trim()
+            .parse()
+            .ok()?;
+        Some(kb / 1024)
+    }
+
     /// Nice 19 and the idle I/O class, for the calling thread only.
     fn lower_priority(&self) {
         // SAFETY: plain syscalls on this thread's own id.

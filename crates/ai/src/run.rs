@@ -368,8 +368,8 @@ async fn spawn(launch: &Launch) -> Result<Child, AiError> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .process_group(0)
         .kill_on_drop(true);
+    own_group(&mut command);
     spawn_command(&mut command, launch.backend).await
 }
 
@@ -382,7 +382,7 @@ async fn spawn_command(command: &mut Command, backend: AiBackend) -> Result<Chil
                 return Err(AiError::NotInstalled);
             }
             // A program file that another thread just wrote can be "busy" for a moment.
-            Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) && tries < 5 => {
+            Err(e) if e.raw_os_error() == Some(BUSY) && tries < 5 => {
                 tries += 1;
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
@@ -414,8 +414,8 @@ pub(crate) async fn run_short(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .process_group(0)
         .kill_on_drop(true);
+    own_group(&mut command);
     let mut child = spawn_command(&mut command, backend).await.ok()?;
     let mut group = Group::new(&child);
     let mut stdout = child.stdout.take()?;
@@ -446,11 +446,32 @@ pub(crate) async fn run_short(
     }
 }
 
+/// The error of a program file that is still open for writing.
+#[cfg(unix)]
+const BUSY: i32 = libc::ETXTBSY;
+#[cfg(windows)]
+const BUSY: i32 = windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION as i32;
+
+/// Starts the backend in a process group of its own, so [`Group`] can end all it starts.
+#[cfg(unix)]
+fn own_group(command: &mut Command) {
+    command.process_group(0);
+}
+
+/// Starts the backend with no console window: Hyperbox has none, and Windows would open one
+/// for each command. [`Group`] puts it in a job.
+#[cfg(windows)]
+fn own_group(command: &mut Command) {
+    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+}
+
 /// The backend's process group. Dropped while armed, it kills the whole group.
+#[cfg(unix)]
 struct Group {
     pgid: Option<libc::pid_t>,
 }
 
+#[cfg(unix)]
 impl Group {
     fn new(child: &Child) -> Group {
         Group {
@@ -483,11 +504,85 @@ impl Group {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Group {
     fn drop(&mut self) {
         self.signal(libc::SIGKILL);
     }
 }
+
+/// The backend's job: the backend and every process it starts. Closing the job's last handle
+/// ends them all (`KILL_ON_JOB_CLOSE`), so a dropped group kills the tree as on Unix. A
+/// process that the backend starts before it joins the job (the first moments after spawn)
+/// stays outside.
+#[cfg(windows)]
+struct Group {
+    job: Option<windows_sys::Win32::Foundation::HANDLE>,
+}
+
+#[cfg(windows)]
+impl Group {
+    fn new(child: &Child) -> Group {
+        use windows_sys::Win32::System::JobObjects::*;
+        let Some(process) = child.raw_handle() else {
+            return Group { job: None };
+        };
+        // SAFETY: plain Win32 calls on a new job and the live child's handle; the limit struct
+        // is zeroed, then given with its size.
+        let job = unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return Group { job: None };
+            }
+            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let set = SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                std::mem::size_of_val(&limits) as u32,
+            );
+            if set == 0 || AssignProcessToJobObject(job, process.cast()) == 0 {
+                windows_sys::Win32::Foundation::CloseHandle(job);
+                return Group { job: None };
+            }
+            job
+        };
+        Group { job: Some(job) }
+    }
+
+    fn end(&mut self) {
+        if let Some(job) = self.job.take() {
+            // SAFETY: the job is this group's own handle, closed once.
+            unsafe {
+                windows_sys::Win32::System::JobObjects::TerminateJobObject(job, 1);
+                windows_sys::Win32::Foundation::CloseHandle(job);
+            }
+        }
+    }
+
+    /// Windows has no interrupt for a process with no console, so no grace: the job ends now.
+    async fn stop(&mut self, child: &mut Child, _grace: Duration) {
+        self.end();
+        let _ = timeout(Duration::from_secs(2), child.wait()).await;
+    }
+
+    /// After a normal exit: whatever the backend left running goes too.
+    fn kill_rest(&mut self) {
+        self.end();
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Group {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+// SAFETY: a job handle can be used and closed from any thread.
+#[cfg(windows)]
+unsafe impl Send for Group {}
 
 async fn read_tail<R: AsyncRead + Unpin>(mut reader: R, keep: usize) -> String {
     let mut tail: Vec<u8> = Vec::new();

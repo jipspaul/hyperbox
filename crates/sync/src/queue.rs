@@ -10,7 +10,9 @@ use hyperbox_core::contract::{Error, Result};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
+use crate::clock::Clock;
 use crate::jobs::{self, Job};
+use crate::outcomes::{Ending, Outcomes};
 use crate::replies::NewWatch;
 use crate::{OutboxId, OutboxItem, OutboxState};
 use hyperbox_core::contract::source::SyncCursor;
@@ -215,6 +217,9 @@ pub struct Claimed {
 pub struct Queue {
     pub(crate) conn: Connection,
     pub(crate) edit_pending: bool,
+    /// How the Outbox Messages of this run left the Outbox, in memory beside the rows: each
+    /// outcome is recorded in the store call that drops its row, under the same lock.
+    pub(crate) outcomes: Outcomes,
 }
 
 impl Queue {
@@ -322,7 +327,14 @@ impl Queue {
         Ok(Self {
             conn,
             edit_pending: true,
+            outcomes: Outcomes::new(Clock::new()),
         })
+    }
+
+    /// Times the Outbox outcomes with the engine's `clock`.
+    pub(crate) fn with_clock(mut self, clock: Clock) -> Self {
+        self.outcomes = Outcomes::new(clock);
+        self
     }
 
     /// The Account's full sync in progress: the cursor to go on from (`None`: from the
@@ -782,16 +794,24 @@ impl Queue {
         Ok(())
     }
 
-    /// Back to `queued` (a retry), or `failed` with the reason.
-    pub fn set_outbox_state(&self, id: OutboxId, failed: Option<&str>) -> Result<()> {
+    /// Back to `queued` (a retry), or `failed` with the reason. Gives the Message's Account when
+    /// it was sending.
+    pub fn set_outbox_state(
+        &self,
+        id: OutboxId,
+        failed: Option<&str>,
+    ) -> Result<Option<AccountId>> {
         let state = if failed.is_some() { "failed" } else { "queued" };
         self.conn
-            .execute(
-                "UPDATE outbox SET state = ?, error = ?, submitting = 0 WHERE id = ? AND state = 'sending'",
+            .query_row(
+                "UPDATE outbox SET state = ?, error = ?, submitting = 0 WHERE id = ? AND state = 'sending'
+                 RETURNING account",
                 params![state, failed, id.0],
+                |r| r.get(0),
             )
+            .optional()
             .db()
-            .map(drop)
+            .map(|account| account.map(AccountId))
     }
 
     /// After a send, in one transaction: removes the Message from the Outbox, queues its Sent
@@ -822,6 +842,7 @@ impl Queue {
         }
         tx.commit().db()?;
         self.edit_pending |= prepared;
+        self.outcomes.left(id);
         Ok(())
     }
 
@@ -849,11 +870,11 @@ impl Queue {
         restore: impl FnOnce(&Connection, AccountId, Draft) -> Result<T>,
     ) -> Result<(AccountId, T)> {
         let tx = self.conn.transaction().db()?;
-        let (account, state): (i64, String) = tx
+        let (account, state, message_id): (i64, String, String) = tx
             .query_row(
-                "SELECT account, state FROM outbox WHERE id = ?",
+                "SELECT account, state, message_id FROM outbox WHERE id = ?",
                 [id.0],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()
             .db()?
@@ -863,11 +884,20 @@ impl Queue {
                 "The message is being sent and cannot be stopped now.".into(),
             ));
         }
-        let draft = restore(&tx, AccountId(account), draft(&tx, id.0)?)?;
+        let account = AccountId(account);
+        let draft = draft(&tx, id.0)?;
+        let ending = Ending {
+            id,
+            account,
+            message_id,
+            replied_message_id: draft.in_reply_to.clone(),
+        };
+        let taken = restore(&tx, account, draft)?;
         crate::replies::taken(&tx, id)?;
         tx.execute("DELETE FROM outbox WHERE id = ?", [id.0]).db()?;
         tx.commit().db()?;
-        Ok((AccountId(account), draft))
+        self.outcomes.undone(ending);
+        Ok((account, taken))
     }
 
     /// Drops the Account's queued jobs and Outbox Messages and runs `then` (the store removal)
@@ -904,6 +934,7 @@ impl Queue {
             "move_keys",
             "move_plan",
             "sent_bodies",
+            "sent_parts",
             "reply_watch",
         ] {
             tx.execute(
@@ -912,21 +943,32 @@ impl Queue {
             )
             .db()?;
         }
-        let ids: Vec<i64> = tx
-            .prepare("SELECT id FROM outbox WHERE account = ? ORDER BY send_at, id")
+        let rows: Vec<(i64, String)> = tx
+            .prepare("SELECT id, message_id FROM outbox WHERE account = ? ORDER BY send_at, id")
             .db()?
-            .query_map([account.0], |r| r.get(0))
+            .query_map([account.0], |r| Ok((r.get(0)?, r.get(1)?)))
             .db()?
             .collect::<rusqlite::Result<_>>()
             .db()?;
-        let outbox = ids
-            .into_iter()
-            .map(|id| Ok((OutboxId(id), draft(&tx, id)?)))
-            .collect::<Result<Vec<_>>>()?;
+        let mut endings = Vec::with_capacity(rows.len());
+        let mut outbox = Vec::with_capacity(rows.len());
+        for (id, message_id) in rows {
+            let draft = draft(&tx, id)?;
+            endings.push(Ending {
+                id: OutboxId(id),
+                account,
+                message_id,
+                replied_message_id: draft.in_reply_to.clone(),
+            });
+            outbox.push((OutboxId(id), draft));
+        }
         tx.execute("DELETE FROM outbox WHERE account = ?", [account.0])
             .db()?;
         then()?;
         tx.commit().db()?;
+        for ending in endings {
+            self.outcomes.undone(ending);
+        }
         Ok((jobs, outbox))
     }
 
@@ -938,48 +980,84 @@ impl Queue {
             .prepare_cached(
                 "SELECT id, account, draft, send_at, state, error, undo_window,
                      EXISTS (SELECT 1 FROM reply_watch w WHERE w.outbox = outbox.id
-                             AND w.kind = 'cancel')
+                             AND w.kind = 'cancel'),
+                     message_id, reply, held_ms
                  FROM outbox ORDER BY send_at, id",
             )
             .db()?;
         let rows = stmt
             .query_map([], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, i64>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, Option<String>>(5)?,
-                    r.get::<_, bool>(6)?,
-                    r.get::<_, bool>(7)?,
-                ))
+                Ok(Row {
+                    id: OutboxId(r.get(0)?),
+                    account: AccountId(r.get(1)?),
+                    draft: r.get(2)?,
+                    send_at: r.get(3)?,
+                    state: r.get(4)?,
+                    error: r.get(5)?,
+                    undo_window: r.get(6)?,
+                    cancel_on_reply: r.get(7)?,
+                    message_id: r.get(8)?,
+                    reply: r.get::<_, Option<i64>>(9)?.map(MessageId),
+                    held_ms: r.get(10)?,
+                })
             })
             .db()?
             .collect::<rusqlite::Result<Vec<_>>>()
             .db()?;
         rows.into_iter()
-            .map(
-                |(id, account, draft, send_at, state, error, undo_window, cancel)| {
-                    let draft: Draft = parse(&draft)?;
-                    Ok(OutboxItem {
-                        scheduled: state == "queued" && !undo_window && send_at > now,
-                        cancel_on_reply: cancel,
-                        id: OutboxId(id),
-                        account: AccountId(account),
-                        subject: draft.subject,
-                        to: draft.to,
-                        send_at: send_at.div_euclid(1000),
-                        state: match state.as_str() {
-                            "queued" => OutboxState::Queued,
-                            "sending" => OutboxState::Sending,
-                            _ => OutboxState::Failed(error.unwrap_or_default()),
-                        },
-                    })
-                },
-            )
+            .map(|row| {
+                let draft: Draft = parse(&row.draft)?;
+                Ok(OutboxItem {
+                    scheduled: row.state == "queued" && !row.undo_window && row.send_at > now,
+                    cancel_on_reply: row.cancel_on_reply,
+                    id: row.id,
+                    account: row.account,
+                    sent_date: self.outcomes.claim_date(row.id),
+                    message_id: row.message_id,
+                    reply: row.reply,
+                    subject: draft.subject,
+                    to: draft.to,
+                    send_at: row.send_at.div_euclid(1000),
+                    send_at_ms: row.send_at,
+                    undo_window: row.undo_window,
+                    held_ms: row.held_ms,
+                    state: match row.state.as_str() {
+                        "queued" => OutboxState::Queued,
+                        "sending" => OutboxState::Sending,
+                        _ => OutboxState::Failed(row.error.unwrap_or_default()),
+                    },
+                })
+            })
             .collect()
     }
+
+    /// When the Message `id` leaves (ms), and the rest of its undo window while that is held;
+    /// `None` when it is not in its undo window.
+    pub fn deadline(&self, id: OutboxId) -> Result<Option<(i64, Option<i64>)>> {
+        self.conn
+            .query_row(
+                "SELECT send_at, held_ms FROM outbox WHERE id = ? AND undo_window",
+                [id.0],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .db()
+    }
+}
+
+/// An Outbox row as [`Queue::outbox`] reads it.
+struct Row {
+    id: OutboxId,
+    account: AccountId,
+    draft: String,
+    send_at: i64,
+    state: String,
+    error: Option<String>,
+    undo_window: bool,
+    cancel_on_reply: bool,
+    message_id: String,
+    reply: Option<MessageId>,
+    held_ms: Option<i64>,
 }
 
 /// A stored Draft with its attachments.

@@ -9,7 +9,11 @@
 #include <QtGui/QWindow>
 #include <QtQuick/QQuickWindow>
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+#else
 #include <ctime>
+#endif
 
 // src/memory.rs.
 extern "C" bool hyperbox_memory_due();
@@ -32,9 +36,19 @@ constexpr int IDLE_CPU_PERCENT = 5;
 // The GUI thread's CPU time, in ns.
 qint64 threadCpuNs()
 {
+#ifdef Q_OS_WIN
+    // Kernel and user time, in 100 ns steps.
+    FILETIME created, ended, kernel, user;
+    if (!GetThreadTimes(GetCurrentThread(), &created, &ended, &kernel, &user)) return 0;
+    const auto steps = [](const FILETIME &t) {
+        return (qint64(t.dwHighDateTime) << 32) | t.dwLowDateTime;
+    };
+    return (steps(kernel) + steps(user)) * 100;
+#else
     timespec now {};
     clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now);
     return qint64(now.tv_sec) * 1000000000 + now.tv_nsec;
+#endif
 }
 
 // No window shows: all are hidden, minimized or not exposed (covered, another workspace where

@@ -2,12 +2,15 @@
 //! release binary is stripped: its frames are named by the server from the uploaded symbols, so
 //! this only helps frames in Qt and system libraries, which have no uploaded symbols.
 
+#[cfg(unix)]
 use std::ffi::{CStr, c_char, c_int, c_void};
+#[cfg(unix)]
 use std::sync::OnceLock;
 
 /// The longest name kept: C++ template names can run to kilobytes.
 const LONGEST: usize = 200;
 
+#[cfg(unix)]
 type Demangle =
     unsafe extern "C" fn(*const c_char, *mut c_char, *mut usize, *mut c_int) -> *mut c_char;
 
@@ -67,8 +70,21 @@ fn exported(addr: u64) -> Option<String> {
     (name != "<redacted>").then(|| name.into_owned())
 }
 
+/// Windows names no frame here: a module's exports hold few of its functions, and its symbols
+/// are in PDB files, which the server reads.
+#[cfg(windows)]
+fn exported(_: u64) -> Option<String> {
+    None
+}
+
+#[cfg(windows)]
+fn demangle(_: &str) -> Option<String> {
+    None
+}
+
 /// A C++ or Rust symbol as source text, through the C++ runtime's demangler when the process
 /// has one (Qt brings it).
+#[cfg(unix)]
 fn demangle(name: &str) -> Option<String> {
     static FUNCTION: OnceLock<Option<Demangle>> = OnceLock::new();
     let function = (*FUNCTION.get_or_init(|| {

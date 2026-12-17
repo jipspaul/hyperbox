@@ -49,6 +49,10 @@ pub use jobs::{FailedJob, MAX_ATTEMPTS};
 mod local;
 mod moving;
 pub use moving::{KeyListing, KeyPage, MessageKey, Switched};
+mod outcomes;
+pub use outcomes::{OutboxEnd, OutboxOutcome, SyncedCopy};
+mod previews;
+pub use previews::OutboxPreview;
 mod queue;
 mod scheduled;
 pub use queue::VERSION as QUEUE_SCHEMA_VERSION;
@@ -157,10 +161,26 @@ pub enum OutboxState {
 pub struct OutboxItem {
     pub id: OutboxId,
     pub account: AccountId,
+    /// Its Message-ID header, without angle brackets: the server's copy has the same one.
+    pub message_id: String,
+    /// The local Message it answers.
+    pub reply: Option<MessageId>,
     pub subject: String,
     pub to: Vec<Address>,
     /// When it leaves (Unix seconds).
     pub send_at: Timestamp,
+    /// When it leaves (Unix milliseconds): a time, not a count down, so it changes only when
+    /// the engine moves it. While its undo window is held, `held_ms` is the time left and this
+    /// is the time it had before the hold.
+    pub send_at_ms: i64,
+    /// It waits for the undo window of its send: it was not claimed yet, and no person made it
+    /// due or gave it a time.
+    pub undo_window: bool,
+    /// The rest of its undo window (ms), while the window is held ([`Engine::set_undo_held`]).
+    pub held_ms: Option<i64>,
+    /// The Date header (Unix seconds) of the last try to send it in this run; `None` before
+    /// the first.
+    pub sent_date: Option<Timestamp>,
     pub state: OutboxState,
     /// Queued with a send time ([`Engine::send`] with `at`, [`Engine::reschedule`]) that has
     /// not come yet.
@@ -269,6 +289,24 @@ pub enum Event {
         account: AccountId,
         state: OutboxState,
     },
+    /// A sync page saved the server's copy of the Outbox Message `outbox` of this run: `message`
+    /// in `thread`, as [`OutboxOutcome::copy`] now names it. Sent again for each page that saves
+    /// the copy again.
+    SentCopy {
+        account: AccountId,
+        outbox: OutboxId,
+        message: MessageId,
+        thread: ThreadId,
+    },
+    /// An Outbox Message did not leave. `retrying`: the error can pass (offline, a server
+    /// error, a sign-in or a block), and the Message waits in the Outbox for the next round;
+    /// otherwise it is failed for good (an [`OutboxState::Failed`] follows). Sent at each try.
+    SendFailed {
+        account: AccountId,
+        outbox: OutboxId,
+        error: Error,
+        retrying: bool,
+    },
     /// A user action did not reach the server. Either it was dropped: refused for good, its
     /// Message is gone, or Hyperbox could not find the Message for sure after an IMAP move;
     /// the local change stays until the server reports a change to that Message. Or the server
@@ -332,6 +370,8 @@ struct Inner {
     preload_slot: tokio::sync::Semaphore,
     /// The attachment cache, once [`Engine::open_files`] opened it.
     files: std::sync::OnceLock<Arc<files::Files>>,
+    /// The Outbox Messages of the newest sends as the reader shows them.
+    previews: Arc<previews::Previews>,
     /// When each Account last synced, for the reply watches.
     synced: Arc<replies::Synced>,
     /// The task that checks the reply watches ([`replies`]).
@@ -438,14 +478,16 @@ impl Engine {
         undo_window: Duration,
     ) -> Result<Self> {
         let path = queue_path.as_ref().to_path_buf();
-        let queue = tokio::task::spawn_blocking(move || Queue::open(&path))
-            .await
-            .map_err(|e| Error::Storage(format!("the queue task stopped: {e}")))??;
+        let clock = Clock::new();
+        let timing = clock.clone();
+        let queue =
+            tokio::task::spawn_blocking(move || Queue::open(&path).map(|q| q.with_clock(timing)))
+                .await
+                .map_err(|e| Error::Storage(format!("the queue task stopped: {e}")))??;
         let db = Db::new(store, queue);
         // A move to Graph that a stop cut ends before any loop starts.
         db.call(moving::resume).await?;
         let synced = Arc::new(replies::Synced::default());
-        let clock = Clock::new();
         let watcher = tokio::spawn(watch_replies(
             db.clone(),
             clock.clone(),
@@ -465,6 +507,7 @@ impl Engine {
             reader_slots: Arc::new(tokio::sync::Semaphore::new(bodies::AT_ONCE)),
             preload_slot: tokio::sync::Semaphore::new(1),
             files: std::sync::OnceLock::new(),
+            previews: Arc::default(),
             synced,
             watcher: Mutex::new(Some(watcher)),
         });
@@ -473,7 +516,7 @@ impl Engine {
     }
 
     /// The events from now on. A receiver that falls more than 1024 events behind gets
-    /// `RecvError::Lagged`: it then reloads the Threads it shows, [`Engine::outbox`],
+    /// `RecvError::Lagged`: it then reloads the Threads it shows, [`Engine::outbox_snapshot`],
     /// [`Engine::states`] and [`Engine::blocked`].
     pub fn events(&self) -> broadcast::Receiver<Event> {
         self.inner.events.subscribe()
@@ -574,6 +617,7 @@ impl Engine {
             in_flight: self.inner.in_flight.clone(),
             calendar_throttle: Default::default(),
             synced: Arc::clone(&self.inner.synced),
+            previews: Arc::clone(&self.inner.previews),
             blocked: Default::default(),
             sync_works: std::sync::atomic::AtomicBool::new(true),
             jobs_wait_for_sync: Default::default(),
@@ -1018,12 +1062,13 @@ impl Engine {
         reply: Option<MessageId>,
         at: Option<Timestamp>,
     ) -> Result<OutboxId> {
-        self.queue_send(account, draft, reply, at, None, Watch::default())
+        self.queue_send(account, draft, reply, at, None, Watch::default(), None)
             .await
     }
 
     /// [`Engine::send`] that also watches for replies ([`Watch`]): the watches start with the
-    /// Message, in the same transaction.
+    /// Message, in the same transaction. `undo` is the undo window of this send; `None` takes
+    /// the setting ([`Engine::set_undo_window`]).
     pub async fn send_watched(
         &self,
         account: AccountId,
@@ -1031,11 +1076,15 @@ impl Engine {
         reply: Option<MessageId>,
         at: Option<Timestamp>,
         watch: Watch,
+        undo: Option<Duration>,
     ) -> Result<OutboxId> {
-        self.queue_send(account, draft, reply, at, None, watch)
+        self.queue_send(account, draft, reply, at, None, watch, undo)
             .await
     }
 
+    /// The Message is built once here, so a bad draft fails at once and not in the Outbox
+    /// later, and its bytes become its preview ([`Engine::outbox_preview`]) after it is queued.
+    #[allow(clippy::too_many_arguments)]
     async fn queue_send(
         &self,
         account: AccountId,
@@ -1044,6 +1093,7 @@ impl Engine {
         at: Option<Timestamp>,
         editor: Option<(String, i64)>,
         watch: Watch,
+        undo: Option<Duration>,
     ) -> Result<OutboxId> {
         let cancel = watch.cancel_on_reply && at.is_some();
         let (record, provider_thread, known) = self
@@ -1074,14 +1124,14 @@ impl Engine {
         draft.from = Some(sender(&record, draft.from.take()));
         let message_id = new_message_id(&record.address);
         let now = self.inner.clock.now_ms();
+        let date = self.inner.clock.mail_date(now);
         let send_at = match at {
             Some(secs) => secs.saturating_mul(1000),
-            None => now + self.undo_ms(),
+            None => now.saturating_add(undo.map_or_else(|| self.undo_ms(), millis)),
         };
-        // Built once now, so a bad draft fails here and not in the Outbox later.
-        let new = tokio::task::spawn_blocking(move || {
-            hyperbox_mime::build(&draft, now / 1000, &message_id)?;
-            Ok::<_, Error>(NewOutbox {
+        let (new, raw) = tokio::task::spawn_blocking(move || {
+            let raw = hyperbox_mime::build(&draft, date, &message_id)?;
+            let new = NewOutbox {
                 account,
                 draft,
                 message_id,
@@ -1089,7 +1139,8 @@ impl Engine {
                 reply,
                 send_at,
                 undo_window: at.is_none(),
-            })
+            };
+            Ok::<_, Error>((new, raw))
         })
         .await
         .map_err(|e| Error::Storage(format!("a build task stopped: {e}")))??;
@@ -1098,13 +1149,18 @@ impl Engine {
             .inner
             .db
             .call(move |s| {
-                s.queue.add_from_editor(
+                let subject = new.draft.subject.clone();
+                let id = s.queue.add_from_editor(
                     new,
                     editor.as_ref().map(|(key, rev)| (key.as_str(), *rev)),
                     watch.as_ref(),
-                )
+                )?;
+                s.queue.outcomes.queued(id, &subject);
+                Ok(id)
             })
             .await?;
+        // Before the event: a view that hears of the row can ask for its preview at once.
+        self.inner.previews.make(id, now, account, reply, raw);
         self.emit(Event::Outbox {
             id,
             account,
@@ -1184,11 +1240,18 @@ impl Engine {
         Ok(())
     }
 
-    /// How long a sent Message waits in the Outbox from now on; zero sends at once. A Message
-    /// already in its undo window keeps its time.
+    /// How long a sent Message waits in the Outbox from now on (the setting), unless its send
+    /// gives its own window ([`Engine::send_watched`]); zero sends at once. An answer to an
+    /// invitation waits this long too. A Message already in its undo window keeps its time.
     pub fn set_undo_window(&self, window: Duration) {
         let ms = u64::try_from(window.as_millis()).unwrap_or(u64::MAX);
         self.inner.undo_window.store(ms, Ordering::Relaxed);
+    }
+
+    /// Dates the mail that the engine sends at `at` (Unix seconds) from now on, not at the time
+    /// it leaves: the demo shows its mail at a fixed time.
+    pub fn date_mail_at(&self, at: Timestamp) {
+        self.inner.clock.date_mail_at(at);
     }
 
     fn undo_ms(&self) -> i64 {
@@ -1283,6 +1346,79 @@ impl Engine {
     pub async fn outbox(&self) -> Result<Vec<OutboxItem>> {
         let now = self.inner.clock.now_ms();
         self.inner.db.call(move |s| s.queue.outbox(now)).await
+    }
+
+    /// [`Engine::outbox`] and how the Messages of this run left the Outbox ([`OutboxOutcome`],
+    /// oldest first; the newest 64 of the last day), from one read: a Message is in the one
+    /// list or the other, also between the events that tell of it.
+    pub async fn outbox_snapshot(&self) -> Result<(Vec<OutboxItem>, Vec<OutboxOutcome>)> {
+        let now = self.inner.clock.now_ms();
+        self.inner
+            .db
+            .call(move |s| {
+                let db::State { store, queue } = s;
+                // A copy's body downloads after the sync saved the copy, and its Thread can merge.
+                queue.outcomes.refresh_copies(|id| {
+                    let (thread, _, body) = store.message(id)?;
+                    Ok((thread, body.missing))
+                });
+                Ok((queue.outbox(now)?, queue.outcomes.list()))
+            })
+            .await
+    }
+
+    /// How the Outbox Message `id` left the Outbox, as [`Engine::outbox_snapshot`] has it, with no
+    /// read of the rows. `None` while it is in the Outbox, and when its outcome is not kept: from
+    /// an earlier run, older than a day, or behind 64 newer ones.
+    pub async fn outbox_outcome(&self, id: OutboxId) -> Result<Option<OutboxOutcome>> {
+        self.inner
+            .db
+            .call(move |s| Ok(s.queue.outcomes.get(id)))
+            .await
+    }
+
+    /// The Outbox Message `id` as the reader shows it, parsed from the bytes its send built:
+    /// from when its send returns or its `Queued` event comes, also after it left, for a day
+    /// (the newest 32 sends). Waits while the parse runs. `Error::NotFound` when there is none:
+    /// older, forgotten ([`Engine::forget_preview`]), or its parse failed.
+    pub async fn outbox_preview(&self, id: OutboxId) -> Result<OutboxPreview> {
+        let parsed = self
+            .inner
+            .previews
+            .get(id, self.inner.clock.now_ms())
+            .await
+            .ok_or_else(|| Error::NotFound(format!("the preview of outbox message {}", id.0)))?;
+        let thread = match parsed.reply {
+            Some(reply) => {
+                self.inner
+                    .db
+                    .call(move |s| match s.store.message(reply) {
+                        Ok((thread, _, _)) => Ok(Some(thread)),
+                        Err(Error::NotFound(_)) => Ok(None),
+                        Err(e) => Err(e),
+                    })
+                    .await?
+            }
+            None => None,
+        };
+        Ok(OutboxPreview {
+            reply: parsed.reply,
+            thread,
+            meta: parsed.meta.clone(),
+            body: parsed.body.clone(),
+        })
+    }
+
+    /// The app no longer shows the Outbox Message `id`: its preview goes.
+    pub fn forget_preview(&self, id: OutboxId) {
+        self.inner.previews.forget(id);
+    }
+
+    /// When the Outbox Message `id` leaves (Unix milliseconds), and the rest of its undo window
+    /// (ms) while that is held ([`Engine::set_undo_held`]). `None` when it is not in its undo
+    /// window: claimed for sending, made due, scheduled, or gone.
+    pub async fn outbox_deadline(&self, id: OutboxId) -> Result<Option<(i64, Option<i64>)>> {
+        self.inner.db.call(move |s| s.queue.deadline(id)).await
     }
 
     /// Stops the Account's loop, drops its queued actions and its Outbox Messages, and removes
@@ -1432,6 +1568,10 @@ impl Engine {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+fn millis(duration: Duration) -> i64 {
+    i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
 }
 
 /// Stops a loop at its next `.await` and waits until it is gone.

@@ -49,7 +49,7 @@ Native.MenuBar {
     }
     Native.Menu {
         title: qsTr("Help")
-        Native.MenuItem { text: qsTr("Keyboard Shortcuts"); enabled: bar.host.mailReady; onTriggered: bar.host.openShortcuts() }
+        Native.MenuItem { text: qsTr("Keyboard Shortcuts"); enabled: bar.host.mailReady; onTriggered: bar.host.openShortcuts("app_menu") }
         Native.MenuItem { text: qsTr("Report a Problem"); onTriggered: Qt.openUrlExternally(AppInfo.reportUrl) }
         Native.MenuItem { text: qsTr("Hyperbox Website"); onTriggered: Qt.openUrlExternally("https://hyperbox.email") }
     }

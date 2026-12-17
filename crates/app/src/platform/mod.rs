@@ -1,25 +1,42 @@
 //! What differs between operating systems. Each system has one [`Platform`]; [`current`] gives
 //! it, and the rest of the crate asks it instead of writing a `target_os` cfg: the lint test
 //! `tests/platform_cfg.rs` keeps every such cfg inside this module. Each system's code is its own
-//! file (`linux.rs`, `macos.rs`, `other.rs`), with that system's modules under it (the AppImage
+//! file (`linux.rs`, `macos.rs`, `windows.rs`, `other.rs`), with that system's modules under it (the AppImage
 //! and the dev launcher on Linux; the Dock and the menu bar item on macOS).
 
 use std::path::Path;
 
 use crate::tray::{NoTray, TrayBackend};
 
+pub mod folder;
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 mod other;
+#[cfg(windows)]
+pub mod windows;
+
+/// What a double click on a window's title bar does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TitleBarClick {
+    Nothing,
+    Zoom,
+    Minimize,
+}
 
 /// Choices that depend on the operating system. A method with a body is what a system does when
 /// it has nothing of its own: no command, no launcher files, no priority classes.
 pub trait Platform: Sync {
     /// The Qt platform theme plugin to load, or `None` for Qt's own choice.
     fn qt_platform_theme(&self) -> Option<&'static str>;
+
+    /// The Qt Quick Controls style of the few stock controls (scroll bars, popups), or `None`
+    /// for Qt's choice for the system.
+    fn quick_controls_style(&self) -> Option<&'static str> {
+        None
+    }
 
     /// The scene graph backend that `hyperbox-capture` forces, or `None` for Qt's own choice.
     /// Linux names OpenGL: the offscreen platform there falls back to the software renderer,
@@ -51,6 +68,10 @@ pub trait Platform: Sync {
     /// service file, the icons), as a start that is not from a package needs.
     fn integrate(&self, _data_home: &Path) {}
 
+    /// Removes what [`Platform::integrate`] registered with the system, before the app's
+    /// uninstall (Velopack's hook, `updater::startup`).
+    fn uninstall(&self) {}
+
     /// Receives launches from the desktop into this running process. Call once, after the
     /// window loaded.
     fn serve_launches(&self) {}
@@ -70,6 +91,26 @@ pub trait Platform: Sync {
     fn native_menu_bar(&self) -> bool {
         false
     }
+
+    /// Whether the window's content can run under the system's title bar, which then keeps only
+    /// its window buttons (macOS): Main has no title bar row, and the app rail's top keeps the
+    /// buttons' room (`WindowChrome.qml`). The person can keep the system's title bar (Settings ›
+    /// Appearance). Elsewhere the desktop decorates the window.
+    fn content_under_title_bar(&self) -> bool {
+        false
+    }
+
+    /// What a double click on the window's top edge does (`WindowChrome.qml`), where the app
+    /// draws the title bar's place.
+    fn title_bar_double_click(&self) -> TitleBarClick {
+        TitleBarClick::Zoom
+    }
+
+    /// Native changes to the main window after QML made it and before it shows.
+    fn prepare_main_window(&self, _engine: std::pin::Pin<&mut cxx_qt_lib::QQmlApplicationEngine>) {}
+
+    /// The main window's content moved under the title bar or out of it (its flags changed).
+    fn title_bar_changed(&self) {}
 
     /// The menu word for a new message. macOS menus say "New Message", as Mail's File menu does.
     fn compose_word(&self) -> &'static str {
@@ -95,6 +136,13 @@ pub trait Platform: Sync {
     /// Gives back all the heap can when the system is short of memory.
     fn relieve_heap(&self) {
         self.trim_heap();
+    }
+
+    /// This process's memory in MB, as the system counts it for the person: the proportional
+    /// set (PSS) on Linux, the physical footprint (what Activity Monitor shows) on macOS. None
+    /// where the system does not tell it.
+    fn memory_mb(&self) -> Option<u64> {
+        None
     }
 
     /// Calls `relieve` on the GUI thread when the system is short of memory, where it says so
@@ -139,8 +187,35 @@ pub fn current() -> &'static dyn Platform {
     return &linux::Linux;
     #[cfg(target_os = "macos")]
     return &macos::MacOS;
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    return &windows::Windows;
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     return &other::QtDefaults;
+}
+
+/// Sets an environment variable that Qt or the C runtime reads (`QT_*`, `QSG_*`, `TZ`). On
+/// Windows they read the C runtime's own copy of the environment (`getenv`), which
+/// `std::env::set_var` does not change: Qt then saw none of the app's choices (it loaded its
+/// Windows controls style, which the package does not have, and the window never opened). This
+/// sets both there.
+///
+/// # Safety
+/// Sets an environment variable: call it before any other thread starts.
+pub unsafe fn set_qt_env(name: &str, value: impl AsRef<std::ffi::OsStr>) {
+    let value = value.as_ref();
+    // SAFETY: the caller promises that no other thread runs yet.
+    unsafe { std::env::set_var(name, value) };
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        unsafe extern "C" {
+            fn _wputenv_s(name: *const u16, value: *const u16) -> i32;
+        }
+        let wide = |s: &std::ffi::OsStr| s.encode_wide().chain([0]).collect::<Vec<u16>>();
+        let (name, value) = (wide(name.as_ref()), wide(value));
+        // SAFETY: NUL-terminated strings; the caller promises that no other thread runs yet.
+        unsafe { _wputenv_s(name.as_ptr(), value.as_ptr()) };
+    }
 }
 
 /// Applies the platform's Qt choices. `HYPERBOX_PLATFORM_THEME=<plugin>` loads that theme plugin
@@ -154,6 +229,22 @@ pub unsafe fn configure_qt(platform: &dyn Platform) {
         .or_else(|| platform.qt_platform_theme().map(Into::into));
     if let Some(theme) = theme {
         // SAFETY: the caller promises that no other thread runs yet.
-        unsafe { std::env::set_var("QT_QPA_PLATFORMTHEME", theme) };
+        unsafe { set_qt_env("QT_QPA_PLATFORMTHEME", theme) };
+    }
+    // SAFETY: the caller promises that no other thread runs yet.
+    unsafe { configure_controls_style(platform) };
+}
+
+/// Applies the platform's Qt Quick Controls style only (`hyperbox-bench`, which keeps Qt's own
+/// platform theme). `QT_QUICK_CONTROLS_STYLE` wins.
+///
+/// # Safety
+/// Sets an environment variable: call it before any other thread starts.
+pub unsafe fn configure_controls_style(platform: &dyn Platform) {
+    if let Some(style) = platform.quick_controls_style()
+        && std::env::var_os("QT_QUICK_CONTROLS_STYLE").is_none()
+    {
+        // SAFETY: the caller promises that no other thread runs yet.
+        unsafe { set_qt_env("QT_QUICK_CONTROLS_STYLE", style) };
     }
 }

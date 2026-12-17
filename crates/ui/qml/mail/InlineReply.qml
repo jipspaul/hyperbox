@@ -95,7 +95,7 @@ T.Control {
     property string forceState: ""
 
     readonly property bool hasModes: canReplyAll || canReplyList || canForward
-    readonly property bool showFocus: body.activeFocus || fields.activeRow.input.activeFocus || forceState === "focus"
+    readonly property bool showFocus: body.activeFocus || fields.activeRow.input.activeFocus || forceState === "focus" || focusHeld
     // The body, to focus it when the reply opens.
     readonly property alias editor: body
     readonly property alias sendButton: sendButton
@@ -105,14 +105,16 @@ T.Control {
     signal recipientEntered(string text, string field)
     signal recipientRemoved(int index)
     signal suggestionAccepted(int index, string field)
-    // Send, Send later (`at`: the time) and Send and archive check the recipients first.
+    // Send, Send later (`at`: the time) and Send and archive check the recipients first. True when
+    // the send goes.
     function send(at, archive) {
-        if (!canSend || sendReason !== "") return
+        if (!canSend || sendReason !== "" || inert) return false
         fields.commitPending()
-        if (fields.selectInvalid()) return
+        if (fields.selectInvalid()) return false
         if (at) sendLaterChosen(at)
         else if (archive) sendAndArchiveClicked()
         else sendClicked()
+        return true
     }
     function openSendMenu() { sendButton.openMenu(true) }
     signal sendClicked()
@@ -140,6 +142,27 @@ T.Control {
     readonly property alias noticeBanner: noticeBanner
     // The text is written elsewhere: it shows, muted, and takes no typing.
     property bool bodyLocked: false
+    // Send was pressed and the app has not taken the message yet: no input reaches the box, and
+    // its look stays as it was (unlike bodyLocked), so what folds away is what was sent. Keys go to
+    // a sink that drops them, as the editor would; the focus comes back when it ends.
+    property bool inert: false
+    // The item that had the focus when the box went inert.
+    property Item heldFocus: null
+    readonly property bool focusHeld: heldFocus !== null && inertKeys.activeFocus
+    onInertChanged: {
+        if (inert) {
+            for (let item = Window.activeFocusItem; item; item = item.parent) {
+                if (item !== root) continue
+                heldFocus = Window.activeFocusItem
+                inertKeys.forceActiveFocus()
+                return
+            }
+        } else if (heldFocus) {
+            const back = heldFocus
+            heldFocus = null
+            if (inertKeys.activeFocus) back.forceActiveFocus()
+        }
+    }
     // Why Send waits, as its tooltip; Send is disabled while it is set.
     property string sendReason
     // Puts plain `text` at the body's caret; links stay links.
@@ -170,6 +193,23 @@ T.Control {
             radius: Theme.radiusLg
             color: Theme.surfaceCard
         }
+    }
+
+    // While inert: typing goes nowhere (a letter is no shortcut, as in the editor), and a press
+    // reaches no control.
+    Item {
+        id: inertKeys
+        Keys.onShortcutOverride: event => event.accepted = event.key === Qt.Key_Escape
+            || event.text.length > 0 && event.text >= " " && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
+        Keys.onPressed: event => event.accepted = true
+    }
+    MouseArea {
+        objectName: "inertCover"
+        anchors.fill: parent
+        z: 1
+        enabled: root.inert
+        visible: enabled
+        acceptedButtons: Qt.AllButtons
     }
 
     component ModeSwitch: Segmented {
@@ -206,8 +246,8 @@ T.Control {
         }
         if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ControlModifier)) {
             if (event.modifiers & Qt.ShiftModifier) root.popOutClicked()
-            else if (event.modifiers & Qt.AltModifier) { if (root.canSendAndArchive) root.send(null, true) }
-            else root.send()
+            else if (event.modifiers & Qt.AltModifier) { if (root.canSendAndArchive && root.send(null, true)) sendButton.pulse() }
+            else if (root.send()) sendButton.pulse()
             event.accepted = true
         } else if (event.key === Qt.Key_Escape) {
             root.closeRequested()
@@ -308,7 +348,7 @@ T.Control {
                 selectionColor: Theme.accentSoft
                 selectedTextColor: Theme.accentOnSoft
                 renderType: Text.NativeRendering
-                cursorVisible: (activeFocus || root.forceState === "focus") && !root.bodyLocked
+                cursorVisible: (activeFocus || root.forceState === "focus" || root.focusHeld && root.heldFocus === body) && !root.bodyLocked
                 Accessible.name: qsTr("Message")
                 Component.onCompleted: cursorPosition = length
 
@@ -354,7 +394,7 @@ T.Control {
                 id: dropTarget
                 anchors.fill: parent
                 reply: true
-                enabled: root.canAttach
+                enabled: root.canAttach && !root.inert
                 editor: body
                 onFilesDropped: urls => root.filesDropped(urls)
                 onImagesDropped: (urls, position) => root.imagesDropped(urls, position)

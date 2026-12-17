@@ -28,6 +28,7 @@ ColumnLayout {
     property real pinchScale: 1
     function beginPinch(center) {
         pinchSettle.stop()
+        stopGlide()
         pinchScale = 1
         pinchOrigin = Qt.point(center.x + scroll.contentX, center.y + scroll.contentY)
     }
@@ -147,6 +148,50 @@ ColumnLayout {
         ScaleAnimator { id: pinchShrink; target: frame; to: 1; duration: pinchSettle.duration; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.easing.enter }
         XAnimator { id: pinchX; target: frame; to: 0; duration: pinchSettle.duration; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.easing.enter }
         YAnimator { id: pinchY; target: frame; to: 0; duration: pinchSettle.duration; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.easing.enter }
+    }
+    // The page shows `dy` px off its place and glides back on the render thread: a step that
+    // changes the page's height at once (a send's fold, a card that rises) keeps what the person
+    // sees, and the page moves after it with no layout pass per frame. A glide that runs takes
+    // over from where the page is. A pinch stops it, and so does a window that hides (it does not
+    // draw, and the glide would wait there).
+    function glide(dy, curve, duration) {
+        if (frame.scale !== 1 || pinchSettle.running) return
+        glideMotion.stop() // writes back where the page is
+        const from = frame.y + dy
+        frame.y = 0
+        if (Math.abs(from) < 0.5 || duration <= 0) return
+        glideMotion.from = from
+        glideMotion.duration = duration
+        glideMotion.easing.bezierCurve = curve
+        glideMotion.start()
+    }
+    function stopGlide() {
+        if (!glideMotion.running) return
+        glideMotion.stop()
+        frame.y = 0
+    }
+    // The next change of the page's height that moves the scroll position (a page that gets
+    // shorter at its end) glides instead of jumping: the content keeps its place on screen.
+    function glideNextClamp(curve, duration) {
+        clampGlide = { curve, duration }
+    }
+    // Until the next frame's layout, which brings that change.
+    property var clampGlide: null
+    Connections {
+        target: root.Window.window
+        enabled: root.clampGlide !== null
+        function onAfterAnimating() { root.clampGlide = null }
+    }
+    YAnimator {
+        id: glideMotion
+        target: frame
+        to: 0
+        easing.type: Easing.BezierSpline
+    }
+    Connections {
+        target: root.Window.window
+        enabled: glideMotion.running
+        function onVisibleChanged() { if (!root.Window.window.visible) root.stopGlide() }
     }
     // A Tab or Shift+Tab onto a part of the page out of view scrolls it in, with 24 px around
     // it; a part taller than the view shows its top. A click does not move the page.
@@ -276,6 +321,11 @@ ColumnLayout {
             onImplicitHeightChanged: {
                 const y = scroll.contentY
                 scroll.contentHeight = implicitHeight
+                if (root.clampGlide) {
+                    const glide = root.clampGlide
+                    root.clampGlide = null
+                    if (scroll.contentY !== y) root.glide(scroll.contentY - y, glide.curve, glide.duration)
+                }
                 if (!root.held || scroll.contentY === y) return
                 root.boundsFix += scroll.contentY - y
                 Qt.callLater(root.endBoundsFix)

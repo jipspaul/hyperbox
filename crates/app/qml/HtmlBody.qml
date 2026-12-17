@@ -23,7 +23,9 @@ Item {
     property bool themed: false
     property string rendered
     property bool renderFailed: false
-    readonly property var request: reader && messageId >= 0 && near
+    // -1 is no message; a pending id (-2 and below) is the person's own message while it leaves,
+    // whose page the reader makes from its preview.
+    readonly property var request: reader && messageId !== -1 && near
         ? [messageId, reader.htmlRevision, images, pageLook, themed] : null
     // The page's inputs follow the request while there is one. With none (the card went far, or
     // its message went as the thread changed), the page keeps its document and its images on its
@@ -52,7 +54,8 @@ Item {
     readonly property bool usingText: renderFailed || (page?.failed ?? false)
     onUsingTextChanged: {
         requestFallback()
-        // The usage report counts each message whose page could not be laid out once.
+        // The usage report counts each message whose page could not be laid out once; a pending
+        // message counts as its copy, once that shows.
         if (usingText && messageId >= 0 && fallbackCounted !== messageId) {
             fallbackCounted = messageId
             Analytics.renderFallback()
@@ -260,9 +263,9 @@ Item {
         function onLinkClicked(link) { root.linkActivated(link) }
         function onContextMenu(x, y, menu) { root.contextRequested(root.page, x, y, menu) }
         function onHoveredLinkChanged() { root.hoveredLink = root.page.hoveredLink }
-        // A remote image the page may show (`images`): the reader fetches it, and the page draws it
-        // when the bytes come (ThreadReader.imageReady).
-        function onImageRequested(url) { if (root.reader) root.reader.fetchImage(url) }
+        // A remote image the page may show (`images`) or a part of the mail (`cid:`): the reader
+        // fetches it, and the page draws it when the bytes come (ThreadReader.imageReady).
+        function onImageRequested(url) { if (root.reader) root.reader.fetchImage(url, root.messageId) }
     }
     Connections {
         target: root.reader

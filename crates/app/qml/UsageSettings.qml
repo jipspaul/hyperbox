@@ -5,7 +5,8 @@ import Hyperbox
 // Every setting's value for the usage data (docs/adr/0026): read from the settings file and the
 // app's state once at start and then each minute, and given to Analytics, which sends a change
 // as `app.settings.changed` and all of them once a day as `app.settings.snapshot`. Only
-// choices, switches and counts go: a domain, a model name or a signature's text never does
+// choices, switches and counts go: a domain, a model id Settings does not list or a signature's
+// text never does
 // (`hyperbox_analytics::Setting` drops what its rules do not list).
 //
 // It reads the file, not the Settings objects of the pages: an agent or another window can change
@@ -71,7 +72,7 @@ QtObject {
         s.list_views = size(jsonOf(viewOptions, "views", {}))
         // Compose
         s.plain_text = flag(compose, "plainText", false)
-        s.undo_send = number(compose, "undoSend", 10)
+        s.undo_send = number(compose, "undoSend", 5)
         s.default_reply = text(compose, "defaultReply", "reply") === "replyAll" ? "reply_all" : "reply"
         s.mark_external = flag(compose, "markExternal", false)
         s.my_domains = text(compose, "internalDomains", "").trim() !== ""
@@ -88,9 +89,12 @@ QtObject {
         }
         // Notifications
         if (live && SystemSetup.read) {
-            const system = ({ ok: "on", needsYou: "off", unasked: "unasked" })[SystemSetup.notifications]
+            // "unknown" and "unsupported" go too (Linux often gives no answer): a missing key
+            // would read as "not reported".
+            const system = ({ ok: "on", needsYou: "off", unasked: "unasked", unknown: "unknown", unsupported: "unsupported" })[SystemSetup.notifications]
             if (system) s.system_notifications = system
             if (SystemSetup.badge === "ok" || SystemSetup.badge === "needsYou") s.dock_badge = SystemSetup.badge === "ok"
+            if (SystemSetup.badge !== "unsupported") s.dock_badge_count = text(notifications, "dockCount", "new")
         }
         s.notify_about = text(notifications, "scope", "people")
         s.notify_by_account = size(jsonOf(notifications, "accountScopes", {}))
@@ -108,6 +112,8 @@ QtObject {
         // AI
         s.ai = flag(ai, "enabled", false)
         s.ai_backend = text(ai, "backend", "") || "auto"
+        // A model Settings does not list goes as "other" (`Setting::AiModel`), never its id.
+        s.ai_model = text(ai, "model", "") || "default"
         if (live) s.agents = size(JSON.parse(Agents.agentsJson || "[]"))
         // Advanced
         s.prepared_pages = number(advanced, "preparedPages", 2)

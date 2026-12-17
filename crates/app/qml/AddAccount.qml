@@ -130,15 +130,21 @@ Rectangle {
             text: st === "refused" ? limitText : googleError.text
         }
     }
-    readonly property string limitText: qsTr("Until Google ends its review of Hyperbox, Google limits how many people can sign in to Hyperbox, and that limit is full. An app\u00a0password still gives mail and sending.")
+    readonly property string limitText: qsTr("Until Google ends its review of Hyperbox, Google limits how many people can sign in to Hyperbox, and that limit is full. An app\u00a0password still connects mail and sending.")
 
     // ---- Gmail (artboard GmailConnect) ----
 
+    // Hyperbox's own Google sign-in. Google lets an unverified app sign in only a fixed number of
+    // people for the life of the project, and that number is almost used up. Until Google's
+    // security assessment (CASA) of Hyperbox ends, every Gmail entry opens the app password page,
+    // as after a refusal for the limit; the person's own Google app stays a quiet link.
+    property bool googleSignIn: false
     // Where the Gmail page came from: welcome (the chooser) | address (a typed Google address).
     property string gmailFrom: "welcome"
     // How Google refused this setup's last browser sign-in: none | limit | admin. Set by a refusal,
-    // and back to none when a new browser sign-in starts.
-    property string refusedBy: "none"
+    // and back to none (limit while the Google sign-in is off) when a new browser sign-in starts.
+    readonly property string noRefusal: googleSignIn ? "none" : "limit"
+    property string refusedBy: noRefusal
     // The refusal page to go back to from the app password and the own app paths.
     property var lastRefusal: null
     // The app password page: the person tried to go on, so a short password says why.
@@ -346,7 +352,7 @@ Rectangle {
         password = ""
         passwordTried = false
         googleBlocked = false
-        refusedBy = "none"
+        refusedBy = noRefusal
         lastRefusal = null
         bridgeCertificate = null
         importIndex += 1
@@ -367,7 +373,8 @@ Rectangle {
             return setUpBridge()
         }
         // Servers that need a check open the server form first, with its reason.
-        step = account.needs_check ? "manual" : "importSignIn"
+        step = account.needs_check ? "manual"
+            : account.kind === "google" && !googleSignIn ? "gmailPassword" : "importSignIn"
         Qt.callLater(focusStep)
     }
     // "Skip this account": no account is saved; the summary says why.
@@ -427,6 +434,7 @@ Rectangle {
     readonly property alias waitSteps: waitSteps
     readonly property alias clientIdField: clientIdField
     readonly property alias appPasswordCard: appPasswordCard
+    readonly property alias signInOffBanner: signInOffBanner
     readonly property alias noPasswordPageButton: noPasswordPageButton
     readonly property alias gmailHelpCard: gmailHelpCard
     readonly property alias ownAppCard: ownAppCard
@@ -688,7 +696,7 @@ Rectangle {
         }
         if (step === "address") {
             if (result === "proton") return found.from === "profile" ? qsTr("Set up Bridge") : qsTr("Use Bridge on this computer")
-            if (result === "google") return qsTr("Continue with Google")
+            if (result === "google") return googleSignIn ? qsTr("Continue with Google") : qsTr("Continue")
             if (result === "microsoft") return qsTr("Continue with Microsoft")
             if (result === "notFound") return qsTr("Type settings")
             if (result === "unverified" && !confirmed) return qsTr("Use these servers")
@@ -790,18 +798,7 @@ Rectangle {
             step = "address"
             break
         case "limits": step = checkStep; break
-        case "gmail":
-            if (importing) {
-                step = "importSignIn"
-            } else if (gmailFrom === "address") {
-                // The address step, with the address kept; Continue looks it up again.
-                found = null
-                step = "address"
-            } else {
-                profile = ""
-                step = "welcome"
-            }
-            break
+        case "gmail": backFromGmail(); break
         case "gmailPassword":
             if (working) {
                 AccountSetup.cancel()
@@ -899,7 +896,7 @@ Rectangle {
                 return find()
             case "google":
                 profile = "google"
-                return continueWithGoogle()
+                return googleSignIn ? continueWithGoogle() : openGmail("address")
             case "microsoft":
                 profile = "microsoft"
                 return continueWithMicrosoft()
@@ -1083,7 +1080,7 @@ Rectangle {
         showDetails = false
         microsoftSignedIn = null
         if (issuer === "google") {
-            refusedBy = "none"
+            refusedBy = noRefusal
             lastRefusal = null
         }
         busy = "keyring"
@@ -1098,12 +1095,33 @@ Rectangle {
         continueWithMicrosoft()
     }
 
-    // The Gmail page, from the chooser (`welcome`) or a typed Google address (`address`).
+    // The Gmail page, from the chooser (`welcome`) or a typed Google address (`address`). While
+    // the Google sign-in is off, the app password page in its place.
     function openGmail(from) {
         gmailFrom = from
         profile = "google"
         problem = null
-        step = "gmail"
+        if (googleSignIn) {
+            step = "gmail"
+            return
+        }
+        password = ""
+        passwordTried = false
+        step = "gmailPassword"
+    }
+    // Back from the first page of the Gmail flow: to the import's sign-in, the address step or
+    // the chooser. In the import, the app password page is the first page while the sign-in is off.
+    function backFromGmail() {
+        if (importing) {
+            if (googleSignIn) step = "importSignIn"
+        } else if (gmailFrom === "address") {
+            // The address step, with the address kept; Continue looks it up again.
+            found = null
+            step = "address"
+        } else {
+            profile = ""
+            step = "welcome"
+        }
     }
 
     // Leaves a page of the Gmail flow for another path. A refusal page stays the place to go
@@ -1148,8 +1166,14 @@ Rectangle {
             // come here again.
             googleError = lastRefusal
             step = "google"
-        } else {
+        } else if (googleSignIn) {
             step = importing ? "importSignIn" : "gmail"
+        } else if (step === "ownApp") {
+            // The own app's link is on the app password page, the first page while the
+            // sign-in is off.
+            step = "gmailPassword"
+        } else {
+            backFromGmail()
         }
     }
 
@@ -1695,9 +1719,16 @@ Rectangle {
 
     // Usage data (docs/adr/0026): each setup page that shows and each problem it shows, by kind
     // only, so the drop-off between "provider chosen" and "signed in" has a reason.
-    readonly property string usageProvider: {
-        const p = profile !== "" ? profile : found?.profile ?? ""
-        return p === "google" ? "gmail" : p === "" || p === "generic" ? "imap" : p
+    readonly property string usageProvider: usageBrand(profile !== "" ? profile : found?.profile ?? "")
+    function usageBrand(p) { return p === "google" ? "gmail" : !p || p === "generic" ? "imap" : p }
+    // "Other provider" knows the account's kind (iCloud, Fastmail, Proton...) only when the
+    // address lookup answers: the first answer of the first run goes as `provider_found`.
+    property bool brandTold: false
+    onFoundChanged: {
+        if (firstRun && found && profile === "" && !brandTold) {
+            brandTold = true
+            Analytics.step("provider_found", usageBrand(found.profile))
+        }
     }
     function setupFailed(kind, side) {
         Analytics.setupFailed(step, kind, side ?? "", usageProvider, firstRun)
@@ -1944,6 +1975,7 @@ Rectangle {
         const signIn = { key: "signin", label: qsTr("Use the Google sign-in") }
         switch (shownView) {
         case "gmail": return ownProject !== "" ? [password] : []
+        case "gmailPassword": return googleSignIn ? [] : [own]
         case "browserError":
             if (browserIssuer !== "google") return []
             if (googleState === "refused") return [own]
@@ -2068,6 +2100,7 @@ Rectangle {
                 Layout.fillWidth: false
                 Layout.preferredWidth: 300
                 working: root.working
+                googleSignIn: root.googleSignIn
                 onPicked: key => root.pick(key)
             }
             // Google's warning steps, as a reminder while the person is on Google's pages.
@@ -2389,7 +2422,8 @@ Rectangle {
                         : root.calendarSignIn === "failed" ? { state: "warn", label: qsTr("Calendar"), detail: root.calendarSignInText }
                         : { state: "info", label: qsTr("Calendar"), detail: root.refusedBy === "none"
                             ? qsTr("An app\u00a0password gives no access to Google Calendar. The Google sign-in does. Google shows a warning first, because its review of Hyperbox is not finished.")
-                            : qsTr("Google does not let Hyperbox sign in to the calendar now. Add the calendar later in the account settings.") }
+                            : root.googleSignIn ? qsTr("Google does not let Hyperbox sign in to the calendar now. Add the calendar later in the account settings.")
+                            : qsTr("The calendar needs the Google sign-in. It opens when Google ends its review of Hyperbox.") }
                     ]
                 }
 
@@ -2547,6 +2581,15 @@ Rectangle {
                         text: root.user
                         onTextChanged: root.user = text
                     }
+                }
+
+                // While the Google sign-in is off: why Gmail asks for an app password.
+                Banner {
+                    id: signInOffBanner
+                    visible: root.shownView === "gmailPassword" && !root.googleSignIn
+                    Layout.fillWidth: true
+                    icon: "info"
+                    text: qsTr("Until Google ends its review of Hyperbox, an app\u00a0password connects mail and sending. The\u00a0calendar comes later.")
                 }
 
                 // SetupAddress: the address. It stays editable: a change starts again (T5).
@@ -2792,7 +2835,8 @@ Rectangle {
                     Button {
                         id: backButton
                         visible: !root.connected && !["confirm", "gmailCalendar", "ownAppTesting", "importSignIn", "importSummary"].includes(root.shownView)
-                            && !(root.importing && (["proton", "trust"].includes(root.shownView) || (root.shownView === "manual" && root.importCheck !== "")))
+                            && !(root.importing && (["proton", "trust"].includes(root.shownView) || (root.shownView === "manual" && root.importCheck !== "")
+                                || (root.shownView === "gmailPassword" && !root.googleSignIn)))
                         Layout.fillWidth: true
                         variant: "ghost"
                         size: "lg"
@@ -2885,6 +2929,7 @@ Rectangle {
     // Microsoft, then Other provider as a ghost.
     component ProviderButtons: ColumnLayout {
         property bool working: false
+        property bool googleSignIn: true
         readonly property alias google: google
         readonly property alias microsoft: microsoft
         readonly property alias other: other
@@ -2896,7 +2941,11 @@ Rectangle {
             variant: "primary"
             size: "lg"
             icon.name: "google"
-            text: qsTr("Continue with Google")
+            text: parent.googleSignIn ? qsTr("Continue with Google") : qsTr("Continue with Gmail")
+            tooltip: parent.googleSignIn ? "" : qsTr("Uses an app password until Google ends its review of Hyperbox")
+            // Above: below, it would cover the next choice.
+            tooltipAbove: true
+            Accessible.description: tooltip
             enabled: !parent.working
             onClicked: parent.picked("google")
         }

@@ -4,18 +4,32 @@
 //! `mailto:` link comes as a file-open event (`instance.cpp`, `platform::macos::open_link`);
 //! the lock and the socket still guard a second start from a terminal.
 
+#[cfg(unix)]
 use std::fs::{self, File};
+#[cfg(unix)]
 use std::io::{self, ErrorKind};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
+#[cfg(unix)]
 use std::os::unix::net::UnixDatagram;
+#[cfg(unix)]
 use std::path::Path;
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
 use hyperbox_core::ipc::SocketPath;
 use hyperbox_desktop::launch::Launch;
 
-/// The launcher socket's file name in the profile's data folder.
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::Instance;
+
+/// The launcher socket's file name in the profile's data folder (on Windows, the name of its
+/// pipe, `ipc::pipe_name`).
 const SOCKET: &str = "launcher.sock";
 
 #[cxx_qt::bridge]
@@ -63,6 +77,7 @@ fn payload(launch: &Launch) -> Vec<u8> {
     }
 }
 
+#[cfg(unix)]
 pub struct Instance {
     // Keep the locked directory open until the window, engine, and IPC endpoint are gone.
     _directory: File,
@@ -70,6 +85,7 @@ pub struct Instance {
     endpoint: SocketPath,
 }
 
+#[cfg(unix)]
 impl Instance {
     /// Returns None once the owner has an activation request in its socket buffer.
     /// `launch`: what this start asks for (`--compose`, a `mailto:` link).
@@ -142,7 +158,7 @@ impl Instance {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use hyperbox_desktop::mailto::{MAX_LINK, Mailto};

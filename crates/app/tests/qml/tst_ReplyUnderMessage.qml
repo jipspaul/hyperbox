@@ -8,8 +8,8 @@ import "../../../ui/tests/support"
 // message's card, with real clicks and keys. Reply on the middle message of the demo thread, type,
 // then Reply on the first message: the box moves there with its text, and the toast offers Undo.
 // Ctrl Enter sends the reply to the first message; the box closes, focus goes back to that
-// message's Reply button, and the ReplyBar shows again. Undo send opens the box again, in view
-// with its footer and caret. Mail leaves only to the demo source.
+// message's Reply button, and the ReplyBar waits until the reply has left. Undo send opens the
+// box again, in view with its footer and caret. Mail leaves only to the demo source.
 Item {
     id: test
     readonly property bool busy: driver.busy
@@ -115,13 +115,13 @@ Item {
             { what: "Ctrl Enter sends the reply to the first message", until: () => !compose.replying && test.outbox.length === 1,
               then: () => {
                   const m = test.outbox[0]
-                  check(compose.queued[m.id]?.message === test.firstId, "it answers the first message (its In-Reply-To and quote)")
+                  check(compose.sends.recordOf(m.id)?.replyTo === test.firstId, "it answers the first message (its In-Reply-To and quote)")
                   check(m.to.join() === test.messages[0].from, "sent to the first sender, got " + m.to.join())
               } },
             { what: "the box fades and collapses; focus goes back to the Reply button", until: () => card(test.firstId).replySpace === 0,
               then: () => {
                   check(test.Window.activeFocusItem === replyButton(test.firstId), "the first message's Reply button has the focus")
-                  check(replyBar().visible, "the ReplyBar shows again")
+                  check(!replyBar().visible && compose.sends.holdsReplyBar(shell.currentThread), "the ReplyBar waits while the reply counts down")
                   check(!replyButton(test.firstId).active, "the Reply button is not active")
                   compose.undo(test.outbox[0].id)
               } },

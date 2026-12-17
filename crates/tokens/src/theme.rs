@@ -11,12 +11,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::Error;
-use crate::audit::{GROUNDS, Palette, RULES, ThemeColors, audit};
+use crate::audit::{GROUNDS, Palette, RULES, SEND_EDGES, SEND_TINT, ThemeColors, audit};
 use crate::color::{Oklch, parse_hex};
 use crate::color::{contrast, over};
 use crate::model::Tokens;
 use crate::qml;
-use crate::system::{DesktopColors, Scheme, build, repair};
+use crate::system::{DesktopColors, Scheme, build, copy_sources, lift, repair, thin};
 
 /// The largest theme file Hyperbox reads.
 pub const MAX_FILE_BYTES: usize = 64 * 1024;
@@ -127,7 +127,10 @@ struct File {
     light: Option<FileSeed>,
 }
 
-/// `oklch(…)` or `#rrggbb` → a color. Untrusted text: never panics.
+/// `oklch(…)` or `#rrggbb` → a color. Untrusted text: never panics, and every number is finite.
+/// The alpha is clamped to 0..=1, as CSS does. The chroma is clamped to 0..=0.5, past every sRGB
+/// color (the most is 0.32): the engine trims chroma into sRGB 0.001 at a time
+/// (`Oklch::into_gamut`), so a huge chroma would keep Fix running for ever.
 pub fn parse_color(value: &str) -> Option<Oklch> {
     let v = value.trim();
     if v.starts_with('#') {
@@ -135,7 +138,12 @@ pub fn parse_color(value: &str) -> Option<Oklch> {
     }
     Oklch::parse(v)
         .ok()
-        .filter(|c| c.l.is_finite() && c.c.is_finite() && c.h.is_finite())
+        .filter(|c| [c.l, c.c, c.h, c.alpha].into_iter().all(f64::is_finite))
+        .map(|c| Oklch {
+            c: c.c.clamp(0.0, 0.5),
+            alpha: c.alpha.clamp(0.0, 1.0),
+            ..c
+        })
 }
 
 /// Reads a Hyperbox theme file. `known` holds the color token names: other names are ignored.
@@ -272,7 +280,8 @@ pub fn derive(tokens: &Tokens, scheme: Scheme, seed: &Seed) -> Result<Made, Erro
     }
 }
 
-/// The palette of one version with the seed's single-color edits on top.
+/// The palette of one version with the seed's single-color edits on top. A copy of an edited
+/// token follows the edit: the send edges show an edited accent.
 pub fn make(tokens: &Tokens, scheme: Scheme, seed: &Seed) -> Result<Made, Error> {
     let mut made = derive(tokens, scheme, seed)?;
     for (k, v) in &seed.tokens {
@@ -280,12 +289,22 @@ pub fn make(tokens: &Tokens, scheme: Scheme, seed: &Seed) -> Result<Made, Error>
             made.colors.insert(k.clone(), v.clone());
         }
     }
+    copy_sources(
+        &mut made.colors,
+        &tokens.colors(scheme.base_id())?,
+        &seed.tokens,
+    )?;
     made.fails = audit(&made.colors)?;
     Ok(made)
 }
 
 /// The edits of `seed` with every edit that breaks a contrast rule moved, the least that passes.
-/// Edits that pass and every other token stay as they are.
+/// Edits that pass and every other token stay as they are. A color moves its lightness. A send
+/// edge gets less translucent, as the engine makes the edges the person did not set
+/// (`system::copy_sources`), and the failed banner's tint more translucent. An edge that does not
+/// show even when opaque is dropped: it shows its source again. Fix does not move a card: the send
+/// rules ask of the send colors only what an edited card allows ([`Palette::edge_fails`],
+/// [`Palette::tint_fails`]).
 pub fn fix(tokens: &Tokens, scheme: Scheme, seed: &Seed) -> Result<Seed, Error> {
     let mut made = make(tokens, scheme, seed)?;
     let dark = scheme == Scheme::Dark;
@@ -297,6 +316,23 @@ pub fn fix(tokens: &Tokens, scheme: Scheme, seed: &Seed) -> Result<Seed, Error> 
         repair(&mut made.colors, rule.token, dark)?;
         out.tokens
             .insert(rule.token.to_string(), made.colors[rule.token].clone());
+    }
+    for (edge, source) in SEND_EDGES {
+        if !seed.tokens.contains_key(edge) {
+            continue;
+        }
+        lift(&mut made.colors, edge, source)?;
+        if Palette(&made.colors).edge_fails(edge, source)?.is_empty() {
+            out.tokens
+                .insert(edge.to_string(), made.colors[edge].clone());
+        } else {
+            out.tokens.remove(edge);
+        }
+    }
+    if seed.tokens.contains_key(SEND_TINT) {
+        thin(&mut made.colors)?;
+        out.tokens
+            .insert(SEND_TINT.to_string(), made.colors[SEND_TINT].clone());
     }
     Ok(out)
 }
@@ -493,6 +529,332 @@ mod tests {
         let fixed = fix(&t, Scheme::Dark, &seed).unwrap();
         let after = make(&t, Scheme::Dark, &fixed).unwrap();
         assert!(after.fails.is_empty(), "{:?}", after.fails);
+    }
+
+    /// Send colors the person set stay as set, and the copies they did not set follow the accent.
+    /// Fix moves only the ones that fail, the least that passes: a faint edge gets less
+    /// translucent, a strong tint more, and an edge that does not show even when opaque shows its
+    /// source again.
+    #[test]
+    fn set_send_colors_are_kept_and_fix_repairs_them() {
+        use crate::audit::{AAA, CARDS, EDGE_GROUNDS, NON_TEXT, TINT_TEXT};
+
+        let t = tokens();
+        let set = [
+            ("send-edge-still", "oklch(0.6653 0.1809 280.0 / 0.3)"),
+            ("send-seal", "oklch(0.7000 0.1000 30.0 / 0.5)"),
+            ("send-edge-failed", "oklch(0.2300 0.0060 285.0)"),
+            ("send-failed-tint", "oklch(0.8551 0.0789 16.9 / 0.9)"),
+        ];
+        let seed = Seed {
+            tokens: set.map(|(k, v)| (k.to_string(), v.to_string())).into(),
+            ..Seed::default()
+        };
+        let solid = |colors: &ThemeColors, token: &str| {
+            Oklch::parse(&colors[token])
+                .unwrap()
+                .with_alpha(1.0)
+                .to_string()
+        };
+        let made = make(&t, Scheme::Dark, &seed).unwrap();
+        for (token, value) in set {
+            assert_eq!(made.colors[token], value, "{token} stays as set");
+        }
+        assert_eq!(
+            solid(&made.colors, "send-halo"),
+            solid(&made.colors, "accent-solid")
+        );
+        for rule in [
+            "send-edge-still on surface-card",
+            "send-edge-failed on surface-card",
+            "fg on send-failed-tint over surface-card",
+        ] {
+            assert!(
+                made.fails.iter().any(|f| f.starts_with(rule)),
+                "{rule}: {:?}",
+                made.fails
+            );
+        }
+
+        let fixed = fix(&t, Scheme::Dark, &seed).unwrap();
+        let after = make(&t, Scheme::Dark, &fixed).unwrap();
+        assert!(after.fails.is_empty(), "{:?}", after.fails);
+        assert_eq!(fixed.tokens["send-seal"], seed.tokens["send-seal"]);
+        assert!(!fixed.tokens.contains_key("send-edge-failed"));
+        assert_eq!(
+            solid(&after.colors, "send-edge-failed"),
+            solid(&after.colors, "danger")
+        );
+        // The edge and the tint stay set in their color, and one step nearer the alpha that was
+        // set fails again.
+        let kept = |token: &str| {
+            let value = fixed.tokens.get(token);
+            Oklch::parse(value.unwrap_or_else(|| panic!("Fix keeps {token} set"))).unwrap()
+        };
+        let with = |token: &str, c: Oklch| {
+            let mut colors = after.colors.clone();
+            colors.insert(token.to_string(), c.to_string());
+            colors
+        };
+        let edge = kept("send-edge-still");
+        assert_eq!(edge.with_alpha(0.3).to_string(), set[0].1);
+        let fainter = with("send-edge-still", edge.with_alpha(edge.alpha - 0.01));
+        let edge_ratio = Palette(&fainter)
+            .worst_over("send-edge-still", &EDGE_GROUNDS)
+            .unwrap();
+        assert!(edge_ratio < NON_TEXT, "{edge:?}");
+        let tint = kept(SEND_TINT);
+        assert_eq!(tint.with_alpha(0.9).to_string(), set[3].1);
+        let stronger = with(SEND_TINT, tint.with_alpha(tint.alpha + 0.01));
+        let tint_ratio = Palette(&stronger)
+            .worst_on(&TINT_TEXT, SEND_TINT, &CARDS)
+            .unwrap();
+        assert!(tint_ratio < AAA, "{tint:?}");
+
+        let mut light = Seed::default();
+        let shown = "oklch(0.5426 0.2327 280.0 / 0.9)";
+        light.tokens.insert("send-edge-still".into(), shown.into());
+        let fixed = fix(&t, Scheme::Light, &light).unwrap();
+        assert_eq!(
+            fixed.tokens["send-edge-still"], shown,
+            "an edge that shows stays"
+        );
+    }
+
+    /// Fix does not move a card. A theme that sets an island card too light for the accent and the
+    /// banner's text, and send colors that do not show on it, keeps that card: Fix moves only the
+    /// send colors, to what the card allows, and the theme then passes.
+    #[test]
+    fn fix_keeps_an_edited_card() {
+        let t = tokens();
+        let seed = Seed {
+            tokens: [
+                ("island-card", "oklch(0.6000 0 0)"),
+                ("send-edge-still", "oklch(0.6653 0.1809 280.0 / 0.5)"),
+                (SEND_TINT, "oklch(0.8551 0.0789 16.9 / 0.1)"),
+            ]
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .into(),
+            ..Seed::default()
+        };
+        let made = make(&t, Scheme::Dark, &seed).unwrap();
+        for rule in [
+            "send-edge-still on island-card",
+            "fg-muted on send-failed-tint over island-card",
+        ] {
+            assert!(
+                made.fails.iter().any(|f| f.starts_with(rule)),
+                "{rule}: {:?}",
+                made.fails
+            );
+        }
+        let fixed = fix(&t, Scheme::Dark, &seed).unwrap();
+        assert_eq!(fixed.tokens["island-card"], seed.tokens["island-card"]);
+        let after = make(&t, Scheme::Dark, &fixed).unwrap();
+        assert!(after.fails.is_empty(), "{:?}", after.fails);
+    }
+
+    /// The pill shows a send edge on surface-raised, which a theme can set. On a pill lighter than
+    /// designed, the still edge at its designed alpha shows below 3:1 there while the accent itself
+    /// passes: the engine makes the copy less translucent, the audit reports the edge when the
+    /// person set it, and Fix makes that edge less translucent and keeps the pill's ground.
+    #[test]
+    fn the_pill_keeps_the_send_edges() {
+        use crate::audit::NON_TEXT;
+
+        let t = tokens();
+        let (pill, lighter) = ("surface-raised", "oklch(0.3000 0 0)");
+        let edge = "send-edge-still";
+        let designed = t.colors("dark").unwrap()[edge].clone();
+        let on_pill =
+            |colors: &ThemeColors, token: &str| Palette(colors).worst_over(token, &[pill]).unwrap();
+        let send_fails = |made: &Made| -> Vec<String> {
+            let edges = made.fails.iter().filter(|f| f.starts_with("send-edge"));
+            edges.cloned().collect()
+        };
+
+        let copied = Seed {
+            tokens: [(pill, lighter)]
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .into(),
+            ..Seed::default()
+        };
+        let made = make(&t, Scheme::Dark, &copied).unwrap();
+        assert!(on_pill(&made.colors, "accent-solid") >= NON_TEXT);
+        assert!(
+            on_pill(&made.colors, edge) >= NON_TEXT,
+            "{}",
+            made.colors[edge]
+        );
+        assert_eq!(send_fails(&made), Vec::<String>::new());
+
+        let set = Seed {
+            tokens: [(pill, lighter), (edge, designed.as_str())]
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .into(),
+            ..Seed::default()
+        };
+        let made = make(&t, Scheme::Dark, &set).unwrap();
+        let fails = send_fails(&made);
+        assert!(
+            fails.len() == 1 && fails[0].starts_with("send-edge-still on surface-raised "),
+            "{fails:?}"
+        );
+        let fixed = fix(&t, Scheme::Dark, &set).unwrap();
+        assert_eq!(fixed.tokens[pill], lighter);
+        let alpha = Oklch::parse(&designed).unwrap().alpha;
+        let kept = fixed.tokens.get(edge).map(|v| Oklch::parse(v).unwrap());
+        assert!(
+            kept.is_some_and(|c| c.alpha > alpha),
+            "Fix keeps {edge} set, less translucent: {kept:?}"
+        );
+        let after = make(&t, Scheme::Dark, &fixed).unwrap();
+        assert!(
+            on_pill(&after.colors, edge) >= NON_TEXT,
+            "{}",
+            after.colors[edge]
+        );
+        assert_eq!(send_fails(&after), Vec::<String>::new());
+    }
+
+    /// `f` on its own thread: a walk that never ends fails the test after 10 s instead of hanging
+    /// the run.
+    fn ends<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+
+        let (done, wait) = channel();
+        let run = std::thread::spawn(move || {
+            let out = f();
+            let _ = done.send(());
+            out
+        });
+        let limit = std::time::Duration::from_secs(10);
+        if let Err(RecvTimeoutError::Timeout) = wait.recv_timeout(limit) {
+            panic!("did not end within {limit:?}");
+        }
+        run.join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+
+    const SEND: [&str; 3] = [SEND_EDGES[0].0, SEND_EDGES[1].0, SEND_TINT];
+
+    fn assert_send_alphas_in_range(colors: &ThemeColors, what: &str) {
+        for (token, value) in SEND.iter().filter_map(|t| colors.get_key_value(*t)) {
+            let alpha = Oklch::parse(value).unwrap().alpha;
+            assert!((0.0..=1.0).contains(&alpha), "{what}: {token} is {value}");
+        }
+    }
+
+    /// A theme file can hold any number. Make and Fix end at once on each, keep every send
+    /// color's alpha in 0..=1, and Fix still repairs the send colors. A set text color with a
+    /// chroma far past sRGB ends too, and Fix repairs it.
+    #[test]
+    fn any_number_in_a_theme_file_ends_at_once() {
+        let t = tokens();
+        let names = known(&t);
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let file = |dark: Value, light: Value| {
+            serde_json::json!({
+                "format": "hyperbox-theme", "version": 1, "dark": dark, "light": light,
+            })
+            .to_string()
+        };
+        for alpha in ["-1e300", "-5", "-inf", "NaN", "1e300", "0"] {
+            // Each send color as designed, at `alpha`.
+            let version = |scheme: Scheme| {
+                let designed = t.colors(scheme.base_id()).unwrap();
+                let set: Map<String, Value> = SEND
+                    .iter()
+                    .map(|token| {
+                        let c = Palette(&designed).get(token).unwrap();
+                        let value = format!("oklch({:.4} {:.4} {:.1} / {alpha})", c.l, c.c, c.h);
+                        (token.to_string(), value.into())
+                    })
+                    .collect();
+                serde_json::json!({ "tokens": set })
+            };
+            let text = file(version(Scheme::Dark), version(Scheme::Light));
+            let (theme, notes) = read(&text, &names).unwrap();
+            // A number that is not finite is not a color: the file's send colors are ignored.
+            let ignored = if alpha.parse::<f64>().unwrap().is_finite() {
+                0
+            } else {
+                2 * SEND.len()
+            };
+            assert_eq!(notes.unknown_tokens, ignored, "alpha {alpha}");
+            for scheme in Scheme::ALL {
+                let what = format!("{scheme:?} at alpha {alpha}");
+                let seed = theme.seed(scheme);
+                assert_send_alphas_in_range(&seed.tokens, &format!("{what}, read"));
+                let (made, fixed, after) = ends(move || {
+                    let t = tokens();
+                    let fixed = fix(&t, scheme, &seed).unwrap();
+                    let made = make(&t, scheme, &seed).unwrap();
+                    let after = make(&t, scheme, &fixed).unwrap();
+                    (made, fixed, after)
+                });
+                assert_send_alphas_in_range(&made.colors, &format!("{what}, made"));
+                assert_send_alphas_in_range(&fixed.tokens, &format!("{what}, fixed"));
+                assert!(after.fails.is_empty(), "{what}, fixed: {:?}", after.fails);
+            }
+        }
+        for (token, value) in [
+            ("fg", "oklch(0.5 1e300 0)"),
+            ("accent", "oklch(0.3 1e300 30)"),
+        ] {
+            let set = serde_json::json!({ "tokens": { token: value } });
+            let (theme, _) = read(&file(set.clone(), set), &names).unwrap();
+            for scheme in Scheme::ALL {
+                let seed = theme.seed(scheme);
+                let after = ends(move || {
+                    let t = tokens();
+                    make(&t, scheme, &fix(&t, scheme, &seed).unwrap()).unwrap()
+                });
+                let rule = format!("{token} worst");
+                assert!(
+                    !after.fails.iter().any(|f| f.starts_with(&rule)),
+                    "{token} {scheme:?}: {:?}",
+                    after.fails
+                );
+            }
+        }
+    }
+
+    /// A seed made in code can hold an alpha that no file gives. Fix still ends at once on it, and
+    /// fixes it as the alpha that the palette draws: clamped to 0..=1, NaN clear.
+    #[test]
+    fn fix_takes_any_alpha_as_drawn() {
+        let fixed = |scheme: Scheme, alpha: &str| {
+            let value = format!("oklch(0.6653 0.1809 280.0 / {alpha})");
+            let seed = Seed {
+                tokens: SEND.map(|token| (token.to_string(), value.clone())).into(),
+                ..Seed::default()
+            };
+            let fixed = ends(move || fix(&tokens(), scheme, &seed).unwrap());
+            let what = format!("{scheme:?} at alpha {alpha}");
+            assert_send_alphas_in_range(&fixed.tokens, &what);
+            fixed
+                .tokens
+                .iter()
+                .map(|(token, value)| (token.clone(), Oklch::parse(value).unwrap()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        for scheme in Scheme::ALL {
+            for (alpha, drawn) in [
+                ("-1e300", "0"),
+                ("-5", "0"),
+                ("-inf", "0"),
+                ("NaN", "0"),
+                ("inf", "1"),
+                ("1e300", "1"),
+            ] {
+                assert_eq!(
+                    fixed(scheme, alpha),
+                    fixed(scheme, drawn),
+                    "{scheme:?}: alpha {alpha} fixes as {drawn}"
+                );
+            }
+        }
     }
 
     #[test]

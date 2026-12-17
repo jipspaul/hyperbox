@@ -13,8 +13,9 @@ Item {
     readonly property bool paletteKeys: shell.visible && shell.mailContentActive && !shell.compose.sheet.visible
     readonly property var sources: [thread, reply, page]
 
-    function openShortcuts() {
-        Analytics.count("shortcuts_sheet", "shortcut")
+    // `via`: the path that opened it (? by default), for the usage count.
+    function openShortcuts(via = "shortcut") {
+        Analytics.count("shortcuts_sheet", via)
         shortcuts.open()
     }
 
@@ -54,12 +55,12 @@ Item {
         active: commands.shell.mailContentActive
         rank: 1
         placeholder: qsTr("Type a command, folder, or person")
-        showShortcuts: () => commands.openShortcuts()
+        showShortcuts: via => commands.openShortcuts(via)
         groups: () => {
             const shell = commands.shell
             const actions = [{id: "search", label: qsTr("Search"), icon: "search", kbd: "/", run: () => shell.listPane.search.input.forceActiveFocus()}]
                 .concat(shell.folderGroupItems())
-                .concat([{id: "shortcuts", label: qsTr("Keyboard shortcuts"), icon: "keyboard", kbd: "?", run: () => commands.openShortcuts()}])
+                .concat([{id: "shortcuts", label: qsTr("Keyboard shortcuts"), icon: "keyboard", kbd: "?", run: () => commands.openShortcuts("palette")}])
             const folders = [{id: "folder:-1:inbox:", label: qsTr("Unified Inbox"), icon: "inbox", run: () => shell.go(-1, "inbox", "")}]
             for (const a of shell.nav.accounts) {
                 for (const row of a.rows) {

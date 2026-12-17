@@ -84,7 +84,7 @@ Item {
                   key(Qt.Key_Return, Qt.ControlModifier)
               } },
             { what: "the reply is in the Outbox", until: () => test.outbox.length === 1, then: () => Composer.readOutbox(test.outbox[0].id) },
-            { what: "it sends the trimmed quote once", until: () => test.queued !== null, then: () => {
+            { what: "it sends the trimmed quote once", until: () => test.queued !== null && compose.toast.visible && compose.toast.action === "Undo", then: () => {
                   const sent = test.queued.text
                   check(sent.startsWith("Sounds good\n\nOn ") && sent.split(" wrote:").length === 2, "one attribution line: " + JSON.stringify(sent))
                   const firstLine = test.kept.split("\n")[0]
@@ -93,7 +93,7 @@ Item {
                   test.queued = null
                   compose.toast.actionClicked()
               } },
-            { what: "Undo brings the reply back with its quote open", until: () => compose.replying && test.outbox.length === 0 && text(editor).includes(" wrote:"), then: () => {
+            { what: "Undo brings the reply back with its quote open", until: () => compose.replying && editor.activeFocus && test.outbox.length === 0 && text(editor).includes(" wrote:"), then: () => {
                   check(compose.replyState.quoteInText && !reply.quoteFolded, "the quote stays in the text, with no button")
                   check(editor.format.quoteBars.length === 1, "as a quote block")
                   key(Qt.Key_Return, Qt.ControlModifier | Qt.ShiftModifier)

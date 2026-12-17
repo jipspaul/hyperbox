@@ -78,8 +78,9 @@ Item {
         }
     }
     // A system state on any desktop, as SystemSetup reads it on macOS:
-    // mac_<notifications>_<login>_<mail>[_nobadge], such as general+mac_off_approval_other or
-    // notifications+mac_on_on_hyperbox_nobadge. Notifications: on, off, quiet or unasked.
+    // mac_<notifications>_<login>_<mail>[_nobadge|_unread], such as general+mac_off_approval_other or
+    // notifications+mac_on_on_hyperbox_nobadge. Notifications: on, off, quiet or unasked; _unread
+    // has the Dock badge count all unread mail.
     QtObject {
         id: fakeSystem
         property string defaultMail: "ok"
@@ -104,6 +105,7 @@ Item {
         fakeSystem.defaultMail = mail === "hyperbox" ? "ok" : "needsYou"
         fakeSystem.badge = notifications !== "on" ? "unknown" : badge === "nobadge" ? "needsYou" : "ok"
         pages().system = fakeSystem
+        pages().notifications.dockCount = badge === "unread" ? "unread" : "new"
     }
     // The usage data states: the group scrolled into view, then turned off or its list opened.
     function usage() {

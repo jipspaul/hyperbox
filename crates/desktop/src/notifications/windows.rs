@@ -1,0 +1,262 @@
+//! Windows: toast notifications (`Windows.UI.Notifications`) under this profile's app identity,
+//! which `windows::install::register` writes at start (its name and icon). Each toast carries its
+//! number as its tag, in one group, so a show with `replaces` updates it in place and a close
+//! removes it from the Notification Center. A click (on the toast or a button) and a dismiss
+//! come back while the app runs; a click on a toast that the Notification Center kept after the
+//! app quit starts Hyperbox.
+//!
+//! Also the start at login: the `Run` key (`windows::install`). Windows lets every app run on
+//! with no window.
+
+use std::collections::HashMap;
+
+use tokio::sync::mpsc;
+use windows::Data::Xml::Dom::XmlDocument;
+use windows::Foundation::TypedEventHandler;
+use windows::UI::Notifications::{
+    NotificationSetting, ToastActivatedEventArgs, ToastDismissalReason, ToastDismissedEventArgs,
+    ToastNotification, ToastNotificationManager, ToastNotifier,
+};
+use windows::core::{HSTRING, IInspectable, Interface};
+
+use super::{
+    BackgroundPermission, Capabilities, Error, Notice, NoticeEvent, NoticeId, Notifier, Result,
+};
+use hyperbox_core::profile::APP_ID;
+
+/// The service name in [`NoticeId`]s.
+const SERVICE: &str = "windows";
+/// The group of every toast of this process.
+const GROUP: &str = "mail";
+/// A button's activation argument: this, then the button's action.
+const ACTION: &str = "action:";
+
+fn failed(what: &str, e: windows::core::Error) -> Error {
+    Error(format!("Windows could not {what}: {}", e.message()))
+}
+
+fn notifier() -> windows::core::Result<ToastNotifier> {
+    ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))
+}
+
+/// Whether the person lets Hyperbox show notifications (Settings › System › Notifications).
+pub fn allowed() -> bool {
+    notifier()
+        .and_then(|n| n.Setting())
+        .is_ok_and(|s| s == NotificationSetting::Enabled)
+}
+
+/// The toasts of this app identity.
+pub struct System {
+    notifier: ToastNotifier,
+    sender: mpsc::UnboundedSender<NoticeEvent>,
+    events: mpsc::UnboundedReceiver<NoticeEvent>,
+    next: u32,
+    /// The toasts on show: their events come only while their object lives.
+    shown: HashMap<u32, ToastNotification>,
+}
+
+pub async fn connect() -> Result<System> {
+    let notifier = notifier().map_err(|e| failed("open its notifications", e))?;
+    let (sender, events) = mpsc::unbounded_channel();
+    Ok(System {
+        notifier,
+        sender,
+        events,
+        next: 1,
+        shown: HashMap::new(),
+    })
+}
+
+/// Text as XML character data or an attribute value.
+fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            // Control characters other than line breaks are not XML.
+            c if c.is_control() && c != '\n' => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// The toast's XML: the summary, the body and the buttons.
+fn toast_xml(notice: &Notice<'_>) -> String {
+    let mut xml = format!(
+        "<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text>\
+         </binding></visual>",
+        escape(notice.summary),
+        escape(notice.body)
+    );
+    if !notice.buttons.is_empty() {
+        xml.push_str("<actions>");
+        for (action, label) in notice.buttons {
+            xml.push_str(&format!(
+                "<action content=\"{}\" arguments=\"{ACTION}{}\" activationType=\"foreground\"/>",
+                escape(label),
+                escape(action)
+            ));
+        }
+        xml.push_str("</actions>");
+    }
+    xml.push_str("</toast>");
+    xml
+}
+
+impl System {
+    fn toast(&self, number: u32, notice: &Notice<'_>) -> windows::core::Result<ToastNotification> {
+        let document = XmlDocument::new()?;
+        document.LoadXml(&HSTRING::from(toast_xml(notice)))?;
+        let toast = ToastNotification::CreateToastNotification(&document)?;
+        toast.SetTag(&HSTRING::from(number.to_string()))?;
+        toast.SetGroup(&HSTRING::from(GROUP))?;
+        let id = NoticeId::new(SERVICE, number);
+        let sender = self.sender.clone();
+        let clicked = id.clone();
+        toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(
+            move |_, args| {
+                let action = args
+                    .as_ref()
+                    .and_then(|a| a.cast::<ToastActivatedEventArgs>().ok())
+                    .and_then(|a| a.Arguments().ok())
+                    .and_then(|a| a.to_string().strip_prefix(ACTION).map(str::to_owned));
+                let _ = sender.send(NoticeEvent::Activated {
+                    id: clicked.clone(),
+                    token: None,
+                    action,
+                });
+                Ok(())
+            },
+        ))?;
+        let sender = self.sender.clone();
+        toast.Dismissed(&TypedEventHandler::<
+            ToastNotification,
+            ToastDismissedEventArgs,
+        >::new(move |_, args| {
+            // A toast that timed out or that the app hid stays in the Notification Center.
+            let closed = args
+                .as_ref()
+                .and_then(|a| a.Reason().ok())
+                .is_some_and(|r| r == ToastDismissalReason::UserCanceled);
+            if closed {
+                let _ = sender.send(NoticeEvent::Closed(id.clone()));
+            }
+            Ok(())
+        }))?;
+        Ok(toast)
+    }
+}
+
+impl Notifier for System {
+    fn kind(&self) -> &'static str {
+        SERVICE
+    }
+
+    async fn capabilities(&mut self) -> Result<Capabilities> {
+        Ok(Capabilities {
+            actions: true,
+            body_markup: false,
+            persistence: true,
+        })
+    }
+
+    async fn show(&mut self, replaces: Option<&NoticeId>, notice: &Notice<'_>) -> Result<NoticeId> {
+        let number = match replaces {
+            Some(id) if id.service() == SERVICE => id.number(),
+            _ => {
+                let number = self.next;
+                self.next += 1;
+                number
+            }
+        };
+        let toast = self
+            .toast(number, notice)
+            .map_err(|e| failed("make a notification", e))?;
+        self.notifier
+            .Show(&toast)
+            .map_err(|e| failed("show a notification", e))?;
+        self.shown.insert(number, toast);
+        Ok(NoticeId::new(SERVICE, number))
+    }
+
+    async fn close(&mut self, id: &NoticeId) -> Result<()> {
+        if id.service() != SERVICE || self.shown.remove(&id.number()).is_none() {
+            return Ok(());
+        }
+        ToastNotificationManager::History()
+            .and_then(|h| {
+                h.RemoveGroupedTagWithId(
+                    &HSTRING::from(id.number().to_string()),
+                    &HSTRING::from(GROUP),
+                    &HSTRING::from(APP_ID),
+                )
+            })
+            .map_err(|e| failed("remove a notification", e))
+    }
+
+    async fn close_all(&mut self) {
+        self.shown.clear();
+        let _ = ToastNotificationManager::History()
+            .and_then(|h| h.RemoveGroupWithId(&HSTRING::from(GROUP), &HSTRING::from(APP_ID)));
+    }
+
+    /// A clicked or closed toast is gone from the screen: its object goes too.
+    async fn next_event(&mut self) -> Option<NoticeEvent> {
+        let event = self.events.recv().await?;
+        if let NoticeEvent::Activated { id, .. } | NoticeEvent::Closed(id) = &event {
+            self.shown.remove(&id.number());
+        }
+        Some(event)
+    }
+}
+
+/// A Windows app may run on with no window. `autostart` adds this executable to the person's
+/// startup apps, or removes it; the answer is the state after that.
+pub async fn request_background(autostart: bool) -> Result<BackgroundPermission> {
+    let exe = std::env::current_exe().map_err(|e| Error(e.to_string()))?;
+    crate::windows::install::set_login(&exe, autostart).map_err(Error)?;
+    read_background(autostart).await
+}
+
+/// The state now: Hyperbox follows the startup apps list, where the person can turn it off.
+pub async fn read_background(_stored: bool) -> Result<BackgroundPermission> {
+    Ok(BackgroundPermission {
+        background: true,
+        autostart: crate::windows::install::starts_at_login(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::notifications::Category;
+
+    #[test]
+    fn the_toast_escapes_its_text_and_lists_its_buttons() {
+        let notice = Notice {
+            summary: "Sam <sam@example.com>",
+            body: "R&D \"plans\"\u{7}",
+            category: Category::MailArrived,
+            buttons: &[("archive", "Archive")],
+        };
+        let xml = toast_xml(&notice);
+        assert!(
+            xml.contains("<text>Sam &lt;sam@example.com&gt;</text>"),
+            "{xml}"
+        );
+        assert!(
+            xml.contains("<text>R&amp;D &quot;plans&quot; </text>"),
+            "{xml}"
+        );
+        assert!(
+            xml.contains("content=\"Archive\" arguments=\"action:archive\""),
+            "{xml}"
+        );
+    }
+}

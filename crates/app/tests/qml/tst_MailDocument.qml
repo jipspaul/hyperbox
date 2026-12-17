@@ -14,8 +14,8 @@ import "../../../ui/tests/support"
 // slashes as in browsers, a double click selects a word and a triple click a paragraph, Shift
 // and a click extends, the copy key copies once a click gave the page the focus, one page holds a
 // selection at a time, a right-to-left list keeps its bullets at the right, a
-// missing `cid:` image shows its alt text, and a font list with no font to be had reads in the
-// browser's standard font.
+// `cid:` part on its way keeps its box and shows no alt text, and a font list with no font to be
+// had reads in the browser's standard font.
 Item {
     id: test
     width: 600
@@ -197,7 +197,7 @@ Item {
                 check(Math.abs(line - 20.7) < 1, "a line of one <br> in an 18 px font with line-height 1.15 is 20.7 px: " + line)
                 page.html = test.doc(test.wrapBody)
             } },
-            { what: "a long word breaks inside its line; a right-to-left list, a missing image's alt text and the standard font", until: () => page.measured && page.loaded === test.doc(test.wrapBody), then: () => {
+            { what: "a long word breaks inside its line; a right-to-left list, a cid: part on its way and the standard font", until: () => page.measured && page.loaded === test.doc(test.wrapBody), then: () => {
                 const texts = page.ops().filter(o => o.op === "text")
                 const parts = texts.filter(o => o.text.startsWith("aaaa"))
                 check(parts.length >= 2 && parts.every(o => o.x + o.width <= 201), "a 60-letter word breaks into lines of at most 200 px: " + JSON.stringify(parts.map(o => [o.x, o.width])))
@@ -210,8 +210,9 @@ Item {
                 check(red.length === 1 && red[0].width > 350, "an unbreakable word widens its 300 px table to the word's width: " + JSON.stringify(red.map(o => o.width)))
                 const bullet = page.ops().filter(o => o.op === "fill" && o.width < 8 && o.height < 8)
                 check(bullet.length === 1 && bullet[0].x >= 300, "the bullet of a right-to-left list sits at the right of its item: " + JSON.stringify(bullet.map(o => o.x)))
-                const alt = page.probe("Company logo"), before = page.probe("Before")
-                check(alt.text !== undefined && Math.abs(alt.y - before.y) < 1 && alt.x > before.x, "a cid: image without data shows its alt text in its line: " + JSON.stringify([alt.x, alt.y, before.y]))
+                check(page.probe("Company logo").text === undefined, "a cid: part the reader still looks for shows no alt text")
+                const after = page.probe("after."), before = page.probe("Before")
+                check(after.text !== undefined && after.x - before.x > 120, "the part keeps its 120 px in its line: " + JSON.stringify([before.x, after.x]))
                 const standard = page.probe("Standard font").family
                 check(standard === "Times New Roman" || standard === "Liberation Serif", "a font list with no font to be had reads in the standard serif: " + standard)
                 page.html = test.doc(test.compoundBody)

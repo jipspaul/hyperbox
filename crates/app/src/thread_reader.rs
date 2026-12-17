@@ -1,7 +1,10 @@
 //! `ThreadReader`: one open Thread as JSON for the reader, read off the GUI thread, with its
-//! neighbors read ahead, and read again when the engine changes the store.
+//! neighbors read ahead, and read again when the engine changes the store. It also reads the
+//! person's own Messages while they leave (`previews`).
 
 mod documents;
+mod parts;
+mod previews;
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -29,7 +32,35 @@ pub mod qobject {
         #[qproperty(QString, failed_reason, READ, NOTIFY, cxx_name = "failedReason")]
         // Observe this when binding to html(): a body can change with identical header JSON.
         #[qproperty(u32, html_revision, READ, NOTIFY, cxx_name = "htmlRevision")]
+        // While true (a send's motion runs), a new read of the shown thread waits, and shows when
+        // it turns false, or 1.5 s after it turned true at most. Another thread shows at once.
+        #[qproperty(bool, hold, READ, WRITE = set_hold, NOTIFY)]
         type ThreadReader = super::ThreadReaderRust;
+
+        #[cxx_name = "setHold"]
+        fn set_hold(self: Pin<&mut ThreadReader>, hold: bool);
+
+        /// Reads the Outbox Message `outbox` as the reader shows a message, under its pending id
+        /// -(outbox+1): `html` and `bodyAsText` then give its page as for any message, also when
+        /// asked before the answer (the page comes with `htmlReady` or `textReady`). It is never
+        /// in `json`. Answers with `outboxPreviewed`.
+        #[qinvokable]
+        #[cxx_name = "previewOutbox"]
+        fn preview_outbox(self: Pin<&mut ThreadReader>, outbox: f64);
+
+        /// The answer to previewOutbox: `json` is `{ outbox, pendingId, messageId, thread, view }`
+        /// (`thread`: the thread of the message it answers, -1 for none; `view`: a message of
+        /// `json`), or `{ outbox, error }`.
+        #[qsignal]
+        #[cxx_name = "outboxPreviewed"]
+        fn outbox_previewed(self: Pin<&mut ThreadReader>, outbox: f64, json: QString);
+
+        /// The app no longer shows the Outbox Message `outbox` as a message: its preview and its
+        /// page go. Until the sync names its copy, a reply to it answers its fallback, and a
+        /// forward of it is refused.
+        #[qinvokable]
+        #[cxx_name = "forgetPreview"]
+        fn forget_preview(self: Pin<&mut ThreadReader>, outbox: f64);
 
         /// A change of identity can change reply recipients in every account.
         #[qinvokable]
@@ -108,12 +139,13 @@ pub mod qobject {
         #[cxx_name = "hasDesign"]
         fn has_design(self: &ThreadReader, message: f64) -> bool;
 
-        /// Fetches a remote image a page shows (the user allowed remote images for its sender):
-        /// `imageReady` brings the bytes. One request per URL and page; nothing but `http:` and
-        /// `https:`, at most 5 redirects, at most 8 MiB.
+        /// Fetches an image the page of `message` shows: `imageReady` brings the bytes. One
+        /// request per URL and page. A remote one (the user allowed remote images for its
+        /// sender): nothing but `http:` and `https:`, at most 5 redirects, at most 8 MiB. A part
+        /// of the mail (`cid:`): from the mail, or from an earlier mail of its thread.
         #[qinvokable]
         #[cxx_name = "fetchImage"]
-        fn fetch_image(self: Pin<&mut ThreadReader>, url: &QUrl);
+        fn fetch_image(self: Pin<&mut ThreadReader>, url: &QUrl, message: f64);
 
         /// The bytes of an image `fetchImage` asked for (empty when it could not be fetched).
         #[qsignal]
@@ -144,6 +176,7 @@ pub mod qobject {
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::pin::Pin;
 use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QByteArray, QString, QUrl};
@@ -220,8 +253,11 @@ use crate::{html, view};
 /// Threads read ahead and kept, at most this many.
 const READ_AHEAD: usize = 8;
 /// How long the open thread's read may take before the reader says Hyperbox is busy (R8).
-const READ_PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
+const READ_PATIENCE: Duration = Duration::from_secs(10);
 const SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
+/// How long `hold` keeps a new read of the shown thread at most: no send motion lasts longer, and
+/// a hold that is never released cannot stop the reader.
+const HOLD_CAP: Duration = Duration::from_millis(1500);
 
 pub struct ThreadReaderRust {
     json: QString,
@@ -239,6 +275,78 @@ pub struct ThreadReaderRust {
     html: Arc<HashMap<i64, Arc<MessageBody>>>,
     html_revision: u32,
     documents: documents::Documents,
+    hold: bool,
+    held: Held<Read>,
+    /// The person's own Messages while they leave (`previews`).
+    previews: previews::Previews,
+}
+
+/// The newest read of the shown thread while `hold` is on: a send's motion never meets a stack
+/// built again. It waits until the hold ends, until `HOLD_CAP` after the hold began, or until
+/// another read shows.
+struct Held<T> {
+    since: Option<Instant>,
+    waiting: Option<T>,
+}
+
+impl<T> Default for Held<T> {
+    fn default() -> Self {
+        Self {
+            since: None,
+            waiting: None,
+        }
+    }
+}
+
+impl<T> Held<T> {
+    fn holding(&self, now: Instant) -> bool {
+        self.since
+            .is_some_and(|since| now.saturating_duration_since(since) < HOLD_CAP)
+    }
+
+    /// The hold begins or ends; an end gives back the read that waited.
+    fn set(&mut self, on: bool, now: Instant) -> Option<T> {
+        if on {
+            self.since = Some(now);
+            None
+        } else {
+            self.since = None;
+            self.waiting.take()
+        }
+    }
+
+    /// A read of the shown thread came. It waits while the hold holds, and replaces one that
+    /// waited; else it is given back to show now.
+    fn offer(&mut self, read: T, now: Instant) -> Option<T> {
+        if self.holding(now) {
+            self.waiting = Some(read);
+            None
+        } else {
+            self.waiting = None;
+            Some(read)
+        }
+    }
+
+    /// The read that waited, once the hold is past its cap.
+    fn expire(&mut self, now: Instant) -> Option<T> {
+        if self.holding(now) {
+            None
+        } else {
+            self.waiting.take()
+        }
+    }
+
+    /// Another read shows: the one that waited is of no use.
+    fn forget(&mut self) {
+        self.waiting = None;
+    }
+}
+
+/// What a change of the read on show changed, for the notifications.
+struct Changed {
+    json: bool,
+    thread: bool,
+    html: bool,
 }
 
 struct BodyRequest {
@@ -287,7 +395,48 @@ impl Default for ThreadReaderRust {
             html: Arc::default(),
             html_revision: 0,
             documents: documents::Documents::default(),
+            hold: false,
+            held: Held::default(),
+            previews: previews::Previews::default(),
         }
+    }
+}
+
+impl ThreadReaderRust {
+    /// Keeps the page jobs whose body the reader can still show: the shown thread's, those of the
+    /// threads read ahead (a page prepared before its thread opens), and the previews.
+    fn retain_pending_pages(&mut self) {
+        self.documents.retain_pending(
+            std::iter::once(self.html.as_ref())
+                .chain(self.cache.iter().map(|r| r.html.as_ref()))
+                .chain(std::iter::once(self.previews.bodies())),
+        );
+    }
+
+    /// Puts `read` on show (`None`: no thread).
+    fn put_on_show(&mut self, read: Option<&Read>) -> Changed {
+        let shown = read.map_or(-1.0, |r| r.id.0 as f64);
+        let json = read.map(|r| r.json.clone()).unwrap_or_default();
+        let html = read.map(|r| Arc::clone(&r.html)).unwrap_or_default();
+        let changed = Changed {
+            json: self.json != json,
+            thread: self.shown != shown,
+            html: !(Arc::ptr_eq(&self.html, &html) || self.html.is_empty() && html.is_empty()),
+        };
+        self.shown = shown;
+        self.shown_account = read.map(|r| r.account);
+        self.json = json;
+        self.html = html;
+        self.retain_pending_pages();
+        // A newer read of the same thread can show while one waits: from the cache, when the
+        // person goes to the next thread and back before it loads. Every read enters the cache
+        // before it waits, and the cache keeps the newest of each thread, so nothing that shows
+        // is older than the read that waited: the end of the hold must not show that one.
+        self.held.forget();
+        if changed.html {
+            self.html_revision = self.html_revision.wrapping_add(1);
+        }
+        changed
     }
 }
 
@@ -328,10 +477,28 @@ impl cxx_qt::Initialize for qobject::ThreadReader {
 
 impl qobject::ThreadReader {
     /// `fetchImage`: see the bridge.
-    pub fn fetch_image(self: Pin<&mut Self>, url: &QUrl) {
+    pub fn fetch_image(self: Pin<&mut Self>, url: &QUrl, message: f64) {
         let url = url.clone();
         let qt = self.qt_thread();
         let target = url.to_string();
+        if target
+            .get(..4)
+            .is_some_and(|s| s.eq_ignore_ascii_case("cid:"))
+        {
+            if message < 0.0 {
+                return;
+            }
+            let s = service();
+            s.spawn(async move {
+                let bytes = parts::image(s, MessageId(message as i64), &target)
+                    .await
+                    .unwrap_or_default();
+                let _ = qt.queue(move |reader| {
+                    reader.image_ready(url, QByteArray::from(bytes.as_slice()))
+                });
+            });
+            return;
+        }
         if !(target.starts_with("https://") || target.starts_with("http://")) {
             return;
         }
@@ -712,7 +879,14 @@ impl qobject::ThreadReader {
                 }
                 if selected {
                     reader.as_mut().mark_read_failure(-1.0, "");
-                    reader.as_mut().show(Some(&read));
+                    let fresh = if reader.shown == id.0 as f64 {
+                        reader.as_mut().rust_mut().held.offer(read, Instant::now())
+                    } else {
+                        Some(read)
+                    };
+                    if let Some(read) = fresh {
+                        reader.as_mut().show(Some(&read));
+                    }
                     if dirty {
                         reader.read(id);
                     }
@@ -724,35 +898,142 @@ impl qobject::ThreadReader {
     }
 
     fn show(mut self: Pin<&mut Self>, read: Option<&Read>) {
-        let shown = read.map_or(-1.0, |r| r.id.0 as f64);
-        let json = read.map(|r| r.json.clone()).unwrap_or_default();
-        let html = read.map(|r| Arc::clone(&r.html)).unwrap_or_default();
-        let changed_html =
-            !(Arc::ptr_eq(&self.html, &html) || self.html.is_empty() && html.is_empty());
-        let changed_json = self.json != json;
-        let changed_thread = self.shown != shown;
-        {
-            let mut rust = self.as_mut().rust_mut();
-            rust.shown = shown;
-            rust.shown_account = read.map(|r| r.account);
-            rust.json = json;
-            let state = &mut *rust;
-            state.documents.retain_pending(
-                std::iter::once(html.as_ref()).chain(state.cache.iter().map(|r| r.html.as_ref())),
-            );
-            rust.html = html;
-            if changed_html {
-                rust.html_revision = rust.html_revision.wrapping_add(1);
-            }
-        }
-        if changed_json {
+        let changed = self.as_mut().rust_mut().put_on_show(read);
+        if changed.json {
             self.as_mut().json_changed();
         }
-        if changed_thread {
+        if changed.thread {
             self.as_mut().shown_changed();
         }
-        if changed_html {
+        if changed.html {
             self.html_revision_changed();
         }
+    }
+
+    fn set_hold(mut self: Pin<&mut Self>, hold: bool) {
+        if self.hold == hold {
+            return;
+        }
+        self.as_mut().rust_mut().hold = hold;
+        let waited = self.as_mut().rust_mut().held.set(hold, Instant::now());
+        self.as_mut().hold_changed();
+        if hold {
+            let qt = self.qt_thread();
+            service().spawn(async move {
+                tokio::time::sleep(HOLD_CAP).await;
+                let _ = qt.queue(|reader| reader.hold_expired());
+            });
+        } else if let Some(read) = waited {
+            self.show_held(read);
+        }
+    }
+
+    /// The cap of a hold passed: the read that waited shows, though the hold is still on.
+    fn hold_expired(mut self: Pin<&mut Self>) {
+        if let Some(read) = self.as_mut().rust_mut().held.expire(Instant::now()) {
+            self.show_held(read);
+        }
+    }
+
+    /// Shows a read that waited, while its thread is still the one open and shown.
+    fn show_held(self: Pin<&mut Self>, read: Read) {
+        let open = self.thread == Some(read.id) && self.shown == read.id.0 as f64;
+        if open && service().has_account(read.account) {
+            self.show(Some(&read));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A held read waits until the hold ends, and never longer than the cap: a hold that is
+    /// never released does not stop the reader.
+    #[test]
+    fn a_hold_keeps_the_newest_read_until_it_ends_or_its_cap() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut held = Held::default();
+        assert_eq!(
+            held.offer(1, at(0)),
+            Some(1),
+            "no hold: a read shows at once"
+        );
+
+        held.set(true, at(0));
+        assert_eq!(held.offer(2, at(100)), None);
+        assert_eq!(held.offer(3, at(200)), None, "the newest read waits");
+        assert_eq!(held.expire(at(1_000)), None, "inside the cap");
+        assert_eq!(
+            held.set(false, at(1_000)),
+            Some(3),
+            "the end of the hold shows it"
+        );
+        assert_eq!(held.set(false, at(1_001)), None, "once");
+
+        held.set(true, at(2_000));
+        assert_eq!(held.offer(4, at(2_100)), None);
+        assert_eq!(
+            held.expire(at(2_000) + HOLD_CAP),
+            Some(4),
+            "the cap shows it"
+        );
+        assert_eq!(
+            held.offer(5, at(3_600)),
+            Some(5),
+            "past its cap the hold keeps nothing"
+        );
+        assert_eq!(held.set(false, at(4_000)), None);
+
+        held.set(true, at(5_000));
+        assert_eq!(held.offer(6, at(5_100)), None);
+        held.forget();
+        assert_eq!(
+            held.set(false, at(5_200)),
+            None,
+            "another read showed meanwhile"
+        );
+    }
+
+    /// A read that shows while an older one of the same thread waits for the end of a hold (the
+    /// person went to the next thread and back, and the cache had a newer read) stays on show:
+    /// neither the end of the hold nor its cap goes back to the older read.
+    #[test]
+    fn the_end_of_a_hold_never_shows_a_read_older_than_the_one_on_show() {
+        let read = |json: &str| Read {
+            id: ThreadId(4),
+            account: AccountId(1),
+            dirty: false,
+            bytes: 0,
+            json: QString::from(json),
+            html: Arc::default(),
+            newest: None,
+        };
+        let start = Instant::now();
+        let mut reader = ThreadReaderRust::default();
+        reader.put_on_show(Some(&read("first")));
+
+        reader.held.set(true, start);
+        assert!(reader.held.offer(read("starred"), start).is_none());
+        let changed = reader.put_on_show(Some(&read("starred and answered")));
+        assert!(
+            changed.json && !changed.thread,
+            "a newer read of the same thread"
+        );
+        assert!(
+            reader.held.set(false, start).is_none(),
+            "the end of the hold shows nothing"
+        );
+        assert_eq!(reader.json.to_string(), "starred and answered");
+
+        reader.held.set(true, start);
+        assert!(reader.held.offer(read("archived"), start).is_none());
+        reader.put_on_show(Some(&read("archived and read")));
+        assert!(
+            reader.held.expire(start + HOLD_CAP).is_none(),
+            "nor does its cap"
+        );
+        assert_eq!(reader.json.to_string(), "archived and read");
     }
 }

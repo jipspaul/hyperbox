@@ -7,7 +7,7 @@ Item {
     id: tray
     objectName: "composeFileTray"
     property var files: []
-    readonly property bool compact: Window.window ? Window.window.width < 892 : false
+    readonly property bool compact: Window.window ? Window.window.width < Theme.widthMedium : false
     property bool initialized: false
     function chipAt(index) { return chips.itemAt(index) }
     signal opened(int index)
@@ -63,10 +63,12 @@ Item {
                 readonly property bool external: !busy && !failed && !entry.runsCode
                 readonly property string fileSize: typeof entry.size === "number" ? Format.size(entry.size) : (entry.size ?? "")
                 readonly property string extension: (entry.name ?? "").split(".").slice(1).pop()?.toUpperCase().slice(0, 5) ?? ""
-                readonly property string meta: busy
-                    ? (typeof entry.progress === "number" && entry.progress >= 0 ? qsTr("Adding… %1%").arg(entry.progress) : qsTr("Adding…"))
+                readonly property bool hasProgress: typeof entry.progress === "number" && entry.progress >= 0
+                readonly property string meta: busy && entry.zipping
+                    ? (hasProgress ? qsTr("Zipping… %1%").arg(entry.progress) : qsTr("Zipping…"))
+                    : busy ? (hasProgress ? qsTr("Adding… %1%").arg(entry.progress) : qsTr("Adding…"))
                     : entry.reason || (failed ? qsTr("Unavailable") : fileSize)
-                width: Math.min(flow.width, Math.min(220, Math.max(140, nameLabel.implicitWidth + 88)))
+                width: Math.min(flow.width, Math.min(220, Math.max(140, Math.max(nameLabel.implicitWidth, metaLabel.implicitWidth) + 88)))
                 height: 44
                 padding: 5
                 hoverEnabled: true
@@ -164,8 +166,8 @@ Item {
                         spacing: 1
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        Label { id: nameLabel; Layout.fillWidth: true; style: Theme.text.caption; font.weight: Font.Medium; elide: Text.ElideMiddle; text: chip.entry.name ?? "" }
-                        Label { Layout.fillWidth: true; style: Theme.text.caption; elide: Text.ElideRight; text: chip.meta; color: chip.failed ? Theme.danger : Theme.fgSubtle }
+                        Label { id: nameLabel; Layout.fillWidth: true; style: Theme.text.caption; font.weight: Font.Medium; elide: Text.ElideMiddle; text: Format.fileName(chip.entry.name) }
+                        Label { id: metaLabel; Layout.fillWidth: true; style: Theme.text.caption; elide: Text.ElideRight; text: chip.meta; color: chip.failed ? Theme.danger : Theme.fgSubtle }
                     }
                     IconButton {
                         id: removeButton

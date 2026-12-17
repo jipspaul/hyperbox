@@ -10,7 +10,7 @@ DropArea {
     objectName: "composeBodyDrop"
     property bool reply: false
     property RichTextArea editor: null
-    readonly property bool compact: Window.window ? Window.window.width < 892 : false
+    readonly property bool compact: Window.window ? Window.window.width < Theme.widthMedium : false
     // A compositor may advertise URI lists before it exposes the URLs. -1 means unknown count.
     property int count: 0
     property string instruction: ""

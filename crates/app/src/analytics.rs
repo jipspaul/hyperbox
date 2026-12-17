@@ -106,7 +106,7 @@ use hyperbox_analytics::{
     Active, Analytics as Service, Arch, Common, Config, Count, Desktop, Detail, ErrorKind, Event,
     Feature, Gpu, HttpTransport, Install, Mailbox, Os, Page, Provider, Screen, Session, Settings,
     Setup, SetupPage, SetupReason, SetupSide, SourcePlace, StackReport, Started, Step, SyncKind,
-    Transport, UpdateStep, Version, Via, View, Where,
+    Transport, UpdateStage, UpdateStep, Version, Via, View, Where,
 };
 use hyperbox_core::profile;
 use hyperbox_crash::Stack;
@@ -115,6 +115,9 @@ use hyperbox_crash::Stack;
 const RUNNING: &str = "analytics-running";
 /// The version of the last run, to see an installed update.
 const LAST_VERSION: &str = "analytics-version";
+/// The version an update at quit was to install: still the old version at the next start, the
+/// install failed.
+const UPDATE_APPLYING: &str = "analytics-update-applying";
 
 static START: OnceLock<Instant> = OnceLock::new();
 static FIRST_RUN: AtomicBool = AtomicBool::new(false);
@@ -160,9 +163,11 @@ fn setup() -> Setup {
         events.push(Event::Update {
             step: UpdateStep::Installed,
             to_version: Version::parse(version),
+            stage: None,
         });
     }
     let _ = fs::write(home.join(LAST_VERSION), version);
+    events.extend(update_not_installed(&home, version));
     // The same key as the run's crash files (`diagnostics::stacks`).
     let _ = STARTED_MS.set(crate::diagnostics::run_started());
     mark_running();
@@ -174,6 +179,28 @@ fn setup() -> Setup {
         common: common(),
         transport,
         events,
+    }
+}
+
+/// An update at quit failed: the version it was to install is still in the mark, and this run is
+/// not that version. Reads the mark once and removes it.
+fn update_not_installed(home: &Path, version: &str) -> Option<Event> {
+    let path = home.join(UPDATE_APPLYING);
+    let target = fs::read_to_string(&path).ok()?;
+    let _ = fs::remove_file(&path);
+    let target = target.trim();
+    (target != version).then(|| Event::Update {
+        step: UpdateStep::Failed,
+        to_version: Version::parse(target),
+        stage: Some(UpdateStage::Install),
+    })
+}
+
+/// The app is about to quit and install `version` (`updater::apply_on_quit`, after
+/// [`quit`]): the next start tells whether it did.
+pub fn update_applying(version: &str) {
+    if hyperbox_analytics::global().is_some_and(Service::enabled) {
+        let _ = fs::write(profile::home().join(UPDATE_APPLYING), version);
     }
 }
 
@@ -364,9 +391,13 @@ fn started_event(scale: f64, start_ms: u64) -> Event {
 }
 
 /// Accounts added and removed, sync errors by kind, the length of each full sync, and send
-/// failures, from the mail engine's events.
+/// failures, from the mail engine's events. A change of the accounts, and the first full sync of
+/// an account added in this run, send `app.active` again: its counts and mailbox size change.
 async fn watch_mail(service: &'static crate::service::Service) {
-    use hyperbox_sync::{AccountState, Event as Sync, OutboxState};
+    use std::collections::HashSet;
+
+    use hyperbox_analytics::ActiveTrigger;
+    use hyperbox_sync::{AccountState, Event as Sync};
     use tokio::sync::broadcast::error::RecvError;
 
     let mut events = service.engine.events();
@@ -380,6 +411,11 @@ async fn watch_mail(service: &'static crate::service::Service) {
     // When each account's round began, and whether it brought mail in a full sync.
     let mut rounds: HashMap<_, (Instant, bool)> = HashMap::new();
     let mut first_sync_told = false;
+    // Accounts added in this run whose first full sync has not ended yet.
+    let mut new_accounts = HashSet::new();
+    // Outbox Messages whose passing failure went out: a Message offline for an hour fails at
+    // every round.
+    let mut retry_told = HashSet::new();
     loop {
         tokio::select! {
             changed = accounts.changed() => {
@@ -388,21 +424,30 @@ async fn watch_mail(service: &'static crate::service::Service) {
                 }
                 let now: HashMap<_, Provider> =
                     accounts.borrow().values().map(|a| (a.id, Provider::of(a.profile))).collect();
+                let mut changed = false;
                 for (id, provider) in &now {
                     if !known.contains_key(id) {
+                        changed = true;
+                        new_accounts.insert(*id);
                         hyperbox_analytics::record(Event::AccountAdded(*provider));
                         if FIRST_RUN.load(Ordering::Relaxed) && known.is_empty() {
                             hyperbox_analytics::record(Event::OnboardingStep {
                                 step: Step::SignedIn,
                                 provider: Some(*provider),
+                                brand: Some(*provider),
                             });
                         }
                     }
                 }
                 for (id, provider) in &known {
                     if !now.contains_key(id) {
+                        changed = true;
+                        new_accounts.remove(id);
                         hyperbox_analytics::record(Event::AccountRemoved(*provider));
                     }
+                }
+                if changed {
+                    hyperbox_analytics::refresh_active(ActiveTrigger::Accounts);
                 }
                 known = now;
             }
@@ -427,11 +472,15 @@ async fn watch_mail(service: &'static crate::service::Service) {
                                         kind: SyncKind::Full,
                                         ms: began.elapsed().as_millis() as u64,
                                     });
+                                    if new_accounts.remove(&account) {
+                                        hyperbox_analytics::refresh_active(ActiveTrigger::FirstSync);
+                                    }
                                     if FIRST_RUN.load(Ordering::Relaxed) && !first_sync_told {
                                         first_sync_told = true;
                                         hyperbox_analytics::record(Event::OnboardingStep {
                                             step: Step::FirstSyncDone,
                                             provider: Some(provider),
+                                            brand: Some(provider),
                                         });
                                     }
                                 }
@@ -449,9 +498,16 @@ async fn watch_mail(service: &'static crate::service::Service) {
                     Sync::SyncProgress { account, .. } => {
                         rounds.entry(account).or_insert((Instant::now(), false)).1 = true;
                     }
-                    Sync::Outbox { account, state: OutboxState::Failed(_), .. } => {
+                    Sync::SendFailed { account, outbox, error, retrying } => {
+                        if retrying && !retry_told.insert(outbox) {
+                            continue;
+                        }
                         if let Some(provider) = provider_of(account) {
-                            hyperbox_analytics::record(Event::SendFailed { provider, kind: None });
+                            hyperbox_analytics::record(Event::SendFailed {
+                                provider,
+                                kind: Some(ErrorKind::of(&error)),
+                                retry: retrying,
+                            });
                         }
                     }
                     _ => {}
@@ -476,26 +532,15 @@ async fn active() -> Active {
         });
     });
     // The store may still be opening: the facts it gives wait for the next day.
-    let (accounts, messages) = rx.await.unwrap_or_default();
+    let (accounts, messages): (Vec<Provider>, _) = rx.await.unwrap_or_default();
     Active {
+        // With no account, the store's 0 messages is no mailbox.
+        mailbox: messages.filter(|_| !accounts.is_empty()).map(Mailbox::of),
         accounts,
-        mailbox: messages.map(Mailbox::of),
-        memory_mb: memory_mb(),
+        memory_mb: crate::platform::current().memory_mb(),
+        // The analytics service sets why it goes.
+        ..Active::default()
     }
-}
-
-/// This process's proportional memory (PSS), where the system tells it (`/proc`).
-fn memory_mb() -> Option<u64> {
-    let text = fs::read_to_string("/proc/self/smaps_rollup").ok()?;
-    let kb: u64 = text
-        .lines()
-        .find_map(|l| l.strip_prefix("Pss:"))?
-        .trim()
-        .trim_end_matches("kB")
-        .trim()
-        .parse()
-        .ok()?;
-    Some(kb / 1024)
 }
 
 pub struct AnalyticsRust {
@@ -510,6 +555,17 @@ impl Default for AnalyticsRust {
             enabled: !blocked && hyperbox_analytics::global().is_none_or(Service::enabled),
             blocked,
         }
+    }
+}
+
+/// A first-run step's `provider` and `brand` from what the screen gives. "Other provider" is
+/// `imap` at the click, whose brand is not known yet; the address lookup's answer is the brand,
+/// and keeps `imap` as the provider, so the chosen and found steps line up.
+fn step_providers(step: Step, given: Option<Provider>) -> (Option<Provider>, Option<Provider>) {
+    match step {
+        Step::ProviderFound => (Some(Provider::Imap), given),
+        Step::ProviderChosen => (given, given.filter(|p| *p != Provider::Imap)),
+        _ => (given, given),
     }
 }
 
@@ -556,6 +612,7 @@ impl qobject::Analytics {
             hyperbox_analytics::record(Event::OnboardingStep {
                 step: Step::FirstMailOpened,
                 provider: None,
+                brand: None,
             });
         }
     }
@@ -590,8 +647,12 @@ impl qobject::Analytics {
 
     fn step(&self, step: &QString, provider: &QString) {
         if let Some(step) = Step::parse(&step.to_string()) {
-            let provider = Provider::parse(&provider.to_string());
-            hyperbox_analytics::record(Event::OnboardingStep { step, provider });
+            let (provider, brand) = step_providers(step, Provider::parse(&provider.to_string()));
+            hyperbox_analytics::record(Event::OnboardingStep {
+                step,
+                provider,
+                brand,
+            });
         }
     }
 
@@ -677,6 +738,56 @@ mod tests {
         assert_eq!(read_mark("1000"), Some((1000, None, None)));
         assert_eq!(read_mark("1000 x nope"), Some((1000, None, None)));
         assert_eq!(read_mark(""), None);
+    }
+
+    #[test]
+    fn an_update_that_did_not_install_is_told_once() {
+        let home = std::env::temp_dir().join(format!("hb-update-mark-{}", std::process::id()));
+        fs::create_dir_all(&home).unwrap();
+        assert_eq!(update_not_installed(&home, "0.1.40"), None, "no mark");
+        fs::write(home.join(UPDATE_APPLYING), "0.1.41").unwrap();
+        assert_eq!(
+            update_not_installed(&home, "0.1.40"),
+            Some(Event::Update {
+                step: UpdateStep::Failed,
+                to_version: Version::parse("0.1.41"),
+                stage: Some(UpdateStage::Install),
+            })
+        );
+        assert_eq!(update_not_installed(&home, "0.1.40"), None, "told once");
+        // It installed: the new version runs, and the mark goes with no event.
+        fs::write(home.join(UPDATE_APPLYING), "0.1.41").unwrap();
+        assert_eq!(update_not_installed(&home, "0.1.41"), None);
+        assert!(!home.join(UPDATE_APPLYING).exists());
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn other_provider_gets_its_brand_from_the_lookup() {
+        use Provider::*;
+        assert_eq!(
+            step_providers(Step::ProviderChosen, Some(Gmail)),
+            (Some(Gmail), Some(Gmail))
+        );
+        assert_eq!(
+            step_providers(Step::ProviderChosen, Some(Imap)),
+            (Some(Imap), None)
+        );
+        assert_eq!(
+            step_providers(Step::ProviderFound, Some(Icloud)),
+            (Some(Imap), Some(Icloud))
+        );
+        assert_eq!(step_providers(Step::Started, None), (None, None));
+    }
+
+    #[test]
+    fn the_memory_of_this_process_is_known() {
+        assert!(
+            crate::platform::current()
+                .memory_mb()
+                .is_some_and(|mb| mb > 0),
+            "Linux reads PSS, macOS the footprint"
+        );
     }
 
     #[test]

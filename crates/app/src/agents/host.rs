@@ -1418,6 +1418,14 @@ impl Host for AppHost {
                 }
             }
         };
+        if !removed {
+            let used = if before.is_none() {
+                hyperbox_analytics::Feature::SignatureCreate
+            } else {
+                hyperbox_analytics::Feature::SignatureEdit
+            };
+            crate::analytics::used(used, hyperbox_analytics::Via::Agent);
+        }
         let after = s.account(account);
         let text = after
             .as_ref()
@@ -1453,6 +1461,36 @@ impl Host for AppHost {
             title: Some(name),
         })
     }
+
+    /// Counted per minute: an agent can call in bursts. Only the kind, the tool's name from a
+    /// closed list and the outcome go.
+    fn called(&self, agent: hyperbox_mcp::Kind, tool: &str, outcome: hyperbox_mcp::CallOutcome) {
+        hyperbox_analytics::count(agent_call(agent, tool, outcome));
+    }
+}
+
+fn agent_call(
+    agent: hyperbox_mcp::Kind,
+    tool: &str,
+    outcome: hyperbox_mcp::CallOutcome,
+) -> hyperbox_analytics::Count {
+    use hyperbox_analytics::{AgentKind, AgentTool, CallOutcome, Count};
+    use hyperbox_mcp::{CallOutcome as O, Kind};
+    Count::AgentCall {
+        agent: match agent {
+            Kind::Claude => AgentKind::Claude,
+            Kind::Codex => AgentKind::Codex,
+            Kind::Other => AgentKind::Other,
+        },
+        tool: AgentTool::parse(tool),
+        outcome: match outcome {
+            O::Ok => CallOutcome::Ok,
+            O::NoTool => CallOutcome::NoTool,
+            O::NoAccess => CallOutcome::NoAccess,
+            O::NeedsApproval => CallOutcome::NeedsApproval,
+            O::Refused => CallOutcome::Refused,
+        },
+    }
 }
 
 /// Puts the fields an agent gave into the editor state.
@@ -1486,6 +1524,48 @@ fn apply(state: &mut Value, input: &DraftInput) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A new MCP tool must be in the usage data's closed list, or its calls go with no name.
+    #[test]
+    fn every_tool_has_a_usage_name() {
+        for tool in hyperbox_mcp::tools::all() {
+            let count = agent_call(
+                hyperbox_mcp::Kind::Codex,
+                tool.name,
+                hyperbox_mcp::CallOutcome::Ok,
+            );
+            let hyperbox_analytics::Count::AgentCall { tool: named, .. } = count else {
+                unreachable!()
+            };
+            assert_eq!(
+                named.map(|t| t.as_str()),
+                Some(tool.name),
+                "add {} to AgentTool",
+                tool.name
+            );
+        }
+        assert_eq!(
+            hyperbox_mcp::tools::all().len(),
+            hyperbox_analytics::AgentTool::ALL.len(),
+            "AgentTool names a tool that is gone"
+        );
+    }
+
+    /// Settings › AI's models are the usage data's list: a new model must be added to
+    /// `hyperbox_analytics::Setting::AiModel` (and the Worker's schema), or it goes as `other`.
+    #[test]
+    fn every_ai_model_has_a_usage_name() {
+        let hyperbox_analytics::Rule::Choice(names) = hyperbox_analytics::Setting::AiModel.rule()
+        else {
+            unreachable!()
+        };
+        for backend in hyperbox_ai::AiBackend::ALL {
+            for model in backend.models() {
+                let id = model.id.unwrap_or("default");
+                assert!(names.contains(&id), "add {id} to the ai_model setting");
+            }
+        }
+    }
 
     /// The steps go to the agent store as JSON and come back for an undo.
     #[test]

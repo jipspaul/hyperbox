@@ -8,7 +8,8 @@ import Hyperbox.Ui
 // "Send later…". While booking is off: "Set up booking…", which opens Settings › Booking.
 // `insert` puts text at the draft's caret. Then "Spelling ›" (SpellingMenu) and "Plain text": the
 // draft without formats. Last, while Settings › Advanced turns it on, "Write in <editor>" (Ctrl
-// Shift E): the text in the person's own editor (TextEditorFlow).
+// Shift E): the text in the person's own editor (TextEditorFlow). First of all, "Attach folder…":
+// the paperclip picks files, and a folder goes as one .zip.
 Item {
     id: root
     objectName: "bookingComposeMenu"
@@ -24,6 +25,9 @@ Item {
     property string editorName
     property bool editorOpen: false
     signal editorRequested()
+    // The draft takes files: "Attach folder…" shows.
+    property bool canAttach: true
+    signal attachFolderRequested()
     signal spellingChosen(string choice)
     signal shareTimesRequested()
     signal setupRequested()
@@ -89,6 +93,16 @@ Item {
         onTriggered: Qt.callLater(root.editorRequested)
     }
 
+    component AttachFolderItem: MenuItem {
+        objectName: "attachFolderItem"
+        visible: root.canAttach
+        height: visible ? implicitHeight : 0
+        text: qsTr("Attach folder…")
+        icon.name: "folder"
+        onTriggered: Qt.callLater(root.attachFolderRequested)
+    }
+    component AttachFolderSeparator: MenuSeparator { visible: root.canAttach; height: visible ? implicitHeight : 0 }
+
     Menu {
         id: onMenu
         onAboutToHide: root.hiding()
@@ -96,6 +110,8 @@ Item {
         objectName: "bookingMoreMenu"
         // Room for "Write in <editor>" and its keys.
         implicitWidth: root.canUseEditor ? 264 : 232
+        AttachFolderItem {}
+        AttachFolderSeparator {}
         // "Insert booking link ›": the event types, or a link that books once (a submenu: the
         // pointer, Right and Enter open it; Left and Esc close it).
         Menu {
@@ -159,6 +175,8 @@ Item {
         onClosed: root.closed(offMenu)
         objectName: "bookingMoreMenuOff"
         implicitWidth: root.canUseEditor ? 264 : 260
+        AttachFolderItem {}
+        AttachFolderSeparator {}
         MenuItem {
             objectName: "bookingSetUpItem"
             text: qsTr("Set up booking…")

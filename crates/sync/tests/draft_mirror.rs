@@ -238,6 +238,7 @@ async fn sparse_draft_files_follow_the_committed_revision_and_survive_discard_un
             None,
             None,
             Default::default(),
+            None,
         )
         .await
         .unwrap();

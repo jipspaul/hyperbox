@@ -21,7 +21,7 @@ Item {
     // A narrow window: the section list is the first page, and a section opens over it.
     property bool narrow: false
     // { mode: system | dark | light, theme, themeLight, density: compact | comfortable,
-    //   motion: system | full | reduced } (QtCore Settings in Main.qml).
+    //   motion: system | full | reduced, hideTitleBar } (QtCore Settings in Main.qml).
     required property QtObject appearance
     // The theme engine's state (Main.qml); the Theme group shows when there is one.
     property ThemeState themeState: null
@@ -444,17 +444,7 @@ Item {
                     description: root.summaries[modelData]
                     clickable: true
                     onClicked: root.openSection(modelData)
-                    leading: Rectangle {
-                        anchors.fill: parent
-                        radius: Theme.radiusMd
-                        color: Theme.islands ? (Theme.current.endsWith("light") ? Theme.chrome : Theme.island) : Theme.surfaceSelected
-                        Icon {
-                            anchors.centerIn: parent
-                            name: root.icons[sectionRow.modelData]
-                            size: 16
-                            color: Theme.fgMuted
-                        }
-                    }
+                    leading: RowIcon { name: root.icons[sectionRow.modelData] }
                 }
             }
         }
@@ -628,7 +618,7 @@ Item {
                                 spacing: 6
                                 Repeater {
                                     model: [
-                                        qsTr("The app version and your system: Linux or macOS, its version and architecture, the desktop, the screen scale and the GPU maker."),
+                                        qsTr("The app version and your system: Linux, macOS or Windows, its version and architecture, the desktop, the screen scale and the GPU maker."),
                                         qsTr("A random install ID that is not linked to any account. Hyperbox makes a new one each time you turn this on again."),
                                         qsTr("Your country. The server reads it, then drops your IP address."),
                                         qsTr("The type of each account you add (Gmail, Microsoft, IMAP), never its address or domain."),
@@ -723,6 +713,19 @@ Item {
                         ]
                         value: root.appearance.layout
                         onActivated: v => root.appearance.layout = v
+                    }
+                }
+                // macOS: the window buttons in the rail, or the system's title bar.
+                SettingRow {
+                    visible: Platform.contentUnderTitleBar
+                    title: qsTr("Hide the title bar")
+                    description: qsTr("The window buttons sit at the top of the rail. Turn off to show the macOS title bar.")
+                    Switch {
+                        objectName: "hideTitleBarSwitch"
+                        text: qsTr("Hide the title bar")
+                        hideLabel: true
+                        checked: root.appearance.hideTitleBar
+                        onToggled: root.appearance.hideTitleBar = checked
                     }
                 }
                 SettingRow {
@@ -1126,12 +1129,23 @@ Item {
                     status: allowed && state === "needsYou" ? "warning" : ""
                     description: !allowed ? qsTr("Shows when notifications are on.")
                         : state === "needsYou" ? qsTr("Turned off in System Settings.")
-                        : qsTr("The new-mail count shows on the Hyperbox icon.")
+                        : root.notifications.dockCount === "unread" ? qsTr("Counts every unread thread in your inboxes.")
+                        : qsTr("Counts new mail from people since you last looked at your inbox.")
                     Button {
                         visible: systemBadgeRow.allowed && systemBadgeRow.state === "needsYou" && root.system.opensSettings
                         text: qsTr("Open System Settings")
                         trailingIcon: "external"
                         onClicked: root.system.openSettings("notifications")
+                    }
+                    Select {
+                        objectName: "dockCount"
+                        visible: systemBadgeRow.allowed && systemBadgeRow.state !== "needsYou"
+                        Layout.preferredWidth: 240
+                        label: qsTr("Badge counts")
+                        hideLabel: true
+                        options: [{ value: "new", label: qsTr("New mail") }, { value: "unread", label: qsTr("All unread mail") }]
+                        value: root.notifications.dockCount
+                        onActivated: v => root.notifications.dockCount = v
                     }
                 }
             }
@@ -1233,7 +1247,7 @@ Item {
         location: AppInfo.settingsFile
         category: "compose"
         property bool plainText: false
-        property int undoSend: 10
+        property int undoSend: 5
     }
 
     Settings {
@@ -1246,7 +1260,7 @@ Item {
     function reloadSettings(category) {
         if (category === "compose") {
             composePrefs.plainText = String(composePrefs.value("plainText", false)) === "true"
-            composePrefs.undoSend = Number(composePrefs.value("undoSend", 10))
+            composePrefs.undoSend = Number(composePrefs.value("undoSend", 5))
             snippetSettings.reload()
         } else if (category === "booking") {
             bookingPrefs.notify = String(bookingPrefs.value("notify", true)) === "true"
@@ -1464,6 +1478,7 @@ Item {
                 SettingRow {
                     title: qsTr("Version %1").arg(aboutPage.flow.version)
                     description: qsTr("Give this number when you report a problem.")
+                    leading: RowIcon { name: "info" }
                     // The kit CopyField swap: "Copied" with a check for duration-copied, at the
                     // same width, the focus kept; no toast.
                     Button {
@@ -1488,6 +1503,7 @@ Item {
                 SettingRow {
                     title: qsTr("What is new in %1").arg(aboutPage.flow.version)
                     description: aboutPage.notes.length === 0 ? qsTr("The release notes are on GitHub.") : ""
+                    leading: RowIcon { name: "book-open" }
                     details: Repeater {
                         model: aboutPage.notes.length
                         RowLayout {
@@ -1524,7 +1540,9 @@ Item {
                 SettingRow {
                     title: qsTr("Free software")
                     description: qsTr("Hyperbox is under the GNU General Public License, version 3 or later.")
+                    leading: RowIcon { name: "code" }
                     ExternalLink {
+                        logo: "github"
                         text: "github.com/daedlock/hyperbox"
                         onClicked: root.openUrl("https://github.com/daedlock/hyperbox")
                     }
@@ -1532,6 +1550,7 @@ Item {
                 SettingRow {
                     title: qsTr("Report a problem")
                     description: qsTr("Hyperbox opens a GitHub page where you can report the problem. Attach the log files from %1.").arg(AppInfo.logsFolder)
+                    leading: RowIcon { name: "alert" }
                     ExternalLink {
                         text: qsTr("New issue")
                         onClicked: root.openUrl(AppInfo.reportUrl.toString())
@@ -1543,23 +1562,53 @@ Item {
             title: qsTr("Community")
             SettingCard {
                 SettingRow {
+                    title: qsTr("Star Hyperbox on GitHub")
+                    description: qsTr("Hyperbox is free and open source. A star helps more people find it.")
+                    leading: RowIcon { name: "star-fill" }
+                    Button {
+                        objectName: "starOnGitHub"
+                        icon.name: "star"
+                        trailingIcon: "external"
+                        text: qsTr("Star")
+                        onClicked: root.openUrl("https://github.com/daedlock/hyperbox")
+                    }
+                }
+                SettingRow {
                     title: qsTr("Discord")
                     description: qsTr("Ask a question, or talk with other people who use Hyperbox.")
-                    ExternalLink {
-                        text: "discord.gg/SWndJDP7tn"
+                    leading: RowIcon { name: "discord" }
+                    Button {
+                        objectName: "joinDiscord"
+                        trailingIcon: "external"
+                        text: qsTr("Join")
                         onClicked: root.openUrl("https://discord.gg/SWndJDP7tn")
                     }
                 }
             }
         }
     }
-    // A link that opens the browser: the text and the external mark.
+    // A row's leading icon on a tile, as in the narrow section list.
+    component RowIcon: Rectangle {
+        property string name
+        anchors.fill: parent
+        radius: Theme.radiusMd
+        color: Theme.islands ? (Theme.current.endsWith("light") ? Theme.chrome : Theme.island) : Theme.surfaceSelected
+        Icon {
+            anchors.centerIn: parent
+            name: parent.name
+            size: 16
+            color: Theme.fgMuted
+        }
+    }
+    // A link that opens the browser: the site's logo when it has one, the text and the external mark.
     component ExternalLink: RowLayout {
         id: link
         property alias text: linkText.text
+        property string logo
         signal clicked()
         function forceActiveFocus(reason) { linkText.forceActiveFocus(reason) }
         spacing: 4
+        Icon { visible: link.logo !== ""; name: link.logo; size: 14; color: Theme.fg; Layout.rightMargin: 2 }
         TextLink { id: linkText; onClicked: link.clicked() }
         Icon { name: "external"; size: 12; color: Theme.accent }
     }

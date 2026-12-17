@@ -21,7 +21,8 @@ fn main() {
     // SAFETY: no other thread exists yet.
     unsafe {
         hyperbox::configure_rendering();
-        std::env::set_var("QT_FORCE_STDERR_LOGGING", "1");
+        hyperbox::platform::configure_controls_style(hyperbox::platform::current());
+        hyperbox::platform::set_qt_env("QT_FORCE_STDERR_LOGGING", "1");
         std::env::set_var(
             "XDG_CONFIG_HOME",
             std::env::temp_dir().join("hyperbox-bench-config"),
@@ -59,6 +60,7 @@ fn main() {
         if hyperbox::qml_dev::from_source() {
             hyperbox::qml_dev::load_qml_from_source(engine.as_mut());
         }
+        hyperbox::platform_qml::qobject::hyperbox_app_exit_on_failed_load(engine.as_mut());
         engine.load_data(
             &QByteArray::from(DRIVER),
             &QUrl::from("qrc:/hyperbox-bench/bench.qml"),

@@ -2,7 +2,8 @@
 //!
 //! - [`parse`]: raw RFC 5322 bytes from a `MailSource` into a [`MessageMeta`] and a
 //!   [`MessageBody`] for the store.
-//! - [`part`]: the decoded bytes of one part, by the part path that [`parse`] gives.
+//! - [`part`]: the decoded bytes of one part, by the part path that [`parse`] gives;
+//!   [`content_parts`]: the parts an HTML body shows by `cid:`.
 //! - [`automated`]: the Automated Message rule (CONTEXT.md), from the headers.
 //! - [`build`]: a [`Draft`] into RFC 5322 bytes for the Outbox.
 //! - [`invitation`] and [`authentication`]: the iMIP part of a received mail and the sender
@@ -26,7 +27,7 @@ mod snippet;
 pub use automated::{automated, automated_header, list_post};
 pub use build::{build, is_address};
 pub use imip::{Authentication, Invitation, authentication, invitation};
-pub use parse::{parse, parse_draft, part};
+pub use parse::{ContentPart, content_parts, parse, parse_draft, part};
 pub use snippet::{decode_entities, snippet};
 
 /// The text of an HTML body, with its line breaks: the plain-text part of a reply or forward of

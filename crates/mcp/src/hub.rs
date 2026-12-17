@@ -12,12 +12,15 @@ use serde_json::{Map, Value, json};
 use crate::access::{Action, Column};
 use crate::agents::{Agent, Agents, Entry};
 use crate::host::{
-    AccountInfo, DraftInput, EventEdit, EventInput, Host, Organize, SignatureInput, SnippetChange,
-    SnippetInput, Stored, ThemeInput,
+    AccountInfo, CallOutcome, DraftInput, EventEdit, EventInput, Host, Organize, SignatureInput,
+    SnippetChange, SnippetInput, Stored, ThemeInput,
 };
 use crate::ids::Id;
 use crate::settings::{self, Kind};
 use crate::tools::{self, NO_APPROVAL, Tool};
+
+/// How every refusal of the access table starts.
+const NO_ACCESS: &str = "No access: ";
 
 /// At most this many ids in one call.
 pub const MAX_BATCH: usize = 100;
@@ -91,10 +94,24 @@ impl<H: Host> Hub<H> {
             .collect()
     }
 
-    /// Runs the tool `name` for the Agent `agent`.
+    /// Runs the tool `name` for the Agent `agent`, and tells the host how it ended.
     pub async fn call(&self, agent: i64, name: &str, args: Map<String, Value>) -> Outcome {
         let agent = self.agents.agent(agent)?;
         self.agents.touch(agent.id);
+        let (kind, known) = (agent.kind, tools::find(name).is_some());
+        let outcome = self.run(agent, name, args).await;
+        let told = match &outcome {
+            Ok(_) => CallOutcome::Ok,
+            Err(_) if !known => CallOutcome::NoTool,
+            Err(r) if r.0 == NO_APPROVAL => CallOutcome::NeedsApproval,
+            Err(r) if r.0.starts_with(NO_ACCESS) => CallOutcome::NoAccess,
+            Err(_) => CallOutcome::Refused,
+        };
+        self.host.called(kind, name, told);
+        outcome
+    }
+
+    async fn run(&self, agent: Agent, name: &str, args: Map<String, Value>) -> Outcome {
         let Some(tool) = self.tools_for(&agent).into_iter().find(|t| t.name == name) else {
             return match tools::find(name) {
                 Some(tool) => refuse(no_access_anywhere(&agent, tool.needs)),
@@ -730,7 +747,7 @@ impl<H: Host> Hub<H> {
             return Ok(());
         }
         refuse(format!(
-            "No access: {} may not do this. The person can allow it in Hyperbox › Settings › \
+            "{NO_ACCESS}{} may not do this. The person can allow it in Hyperbox › Settings › \
              AI › {} (the box “{}” in the Hyperbox group). Do not retry before that.",
             agent.name,
             agent.name,
@@ -933,7 +950,7 @@ impl<H: Host> Hub<H> {
             format!("“{}”", action.label())
         };
         refuse(format!(
-            "No access: {} may not do this in {name}. The person can allow it in Hyperbox › \
+            "{NO_ACCESS}{} may not do this in {name}. The person can allow it in Hyperbox › \
              Settings › AI › {} (the box {what} for {name}). Do not retry before that.",
             agent.name, agent.name
         ))
@@ -1028,7 +1045,7 @@ fn no_access_anywhere(agent: &Agent, needs: &[Action]) -> String {
         (" in any account", "")
     };
     format!(
-        "No access: {} may not use this tool{scope}. The person can allow it in Hyperbox › \
+        "{NO_ACCESS}{} may not use this tool{scope}. The person can allow it in Hyperbox › \
          Settings › AI › {} (the box {}{group}).",
         agent.name,
         agent.name,

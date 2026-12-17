@@ -6,6 +6,7 @@ use hyperbox_core::contract::model::{
     Account, Address, Folder, FolderRole, MessageBody, MessageMeta, Timestamp,
 };
 use hyperbox_core::contract::source::DraftMirror;
+use hyperbox_sync::{OutboxId, OutboxPreview};
 use serde::Serialize;
 
 use crate::plain::Block;
@@ -131,83 +132,100 @@ pub fn reader(
         folders: shown.into_iter().map(|f| f.name.clone()).collect(),
         messages: thread
             .iter()
-            .map(|(meta, body)| {
-                let html = crate::html::shows_html(body);
-                let plain = !html && crate::html::renders(body);
-                let draft = meta.flags.draft
-                    || folders.iter().any(|f| {
-                        f.role == Some(FolderRole::Drafts) && meta.folders.contains(&f.id)
-                    });
-                MessageView {
-                    id: meta.id.0,
-                    from: if is_own(&meta.from, account) {
-                        "You".into()
-                    } else {
-                        display_name(&meta.from)
-                    },
-                    sender: meta.from.clone(),
-                    to: meta.to.clone(),
-                    cc: meta.cc.clone(),
-                    bcc: meta.bcc.clone(),
-                    reply_to: meta.reply_to.clone(),
-                    can_reply_all: crate::compose::can_reply_all(meta, own),
-                    can_reply_list: crate::compose::list_address(meta, own).is_some(),
-                    message_id: meta.message_id.clone(),
-                    account_name: account.name.clone(),
-                    folders: folders
-                        .iter()
-                        .filter(|f| {
-                            meta.folders.contains(&f.id)
-                                && !matches!(
-                                    f.role,
-                                    Some(
-                                        FolderRole::All
-                                            | FolderRole::Important
-                                            | FolderRole::Starred
-                                    )
-                                )
-                        })
-                        .map(|f| f.name.clone())
-                        .collect(),
-                    images_from: crate::html::images_from(&meta.from.email),
-                    to_line: to_line(meta, account),
-                    date: meta.date,
-                    size: meta.size,
-                    snippet: meta.snippet.clone(),
-                    body: if html { Vec::new() } else { text_blocks(body) },
-                    html: html || plain,
-                    plain,
-                    remote_content: html
-                        && body
-                            .html
-                            .as_deref()
-                            .is_some_and(crate::html::has_remote_content),
-                    attachments: meta
-                        .attachments
-                        .iter()
-                        .filter(|a| !a.inline)
-                        .map(|a| AttachmentView {
-                            part: a.part.clone(),
-                            name: a.name.clone(),
-                            size: a.size,
-                            image: a.mime_type.starts_with("image/"),
-                            mime_type: a.mime_type.clone(),
-                        })
-                        .collect(),
-                    unread: !meta.flags.seen,
-                    starred: meta.flags.starred,
-                    loading: body.missing,
-                    draft,
-                    draft_key: meta
-                        .message_id
-                        .as_deref()
-                        .filter(|_| draft)
-                        .and_then(DraftMirror::key_in)
-                        .map(str::to_owned),
-                }
-            })
+            .map(|(meta, body)| message_view(meta, body, account, folders, own))
             .collect(),
         no_reply: false,
+    }
+}
+
+/// The person's own Message while it leaves, as the reader shows it, from its Outbox preview: under
+/// its pending id, read, and in no Folder yet. Its card reads as the card of the server's copy.
+pub fn pending_view(
+    outbox: OutboxId,
+    preview: &OutboxPreview,
+    account: &Account,
+    own: &[&str],
+) -> MessageView {
+    let meta = crate::outbox::pending_meta(outbox, preview.meta.clone());
+    message_view(&meta, &preview.body, account, &[], own)
+}
+
+/// One Message of `account` as the reader shows it; `folders` are the Account's.
+pub fn message_view(
+    meta: &MessageMeta,
+    body: &MessageBody,
+    account: &Account,
+    folders: &[Folder],
+    own: &[&str],
+) -> MessageView {
+    let html = crate::html::shows_html(body);
+    let plain = !html && crate::html::renders(body);
+    let draft = meta.flags.draft
+        || folders
+            .iter()
+            .any(|f| f.role == Some(FolderRole::Drafts) && meta.folders.contains(&f.id));
+    MessageView {
+        id: meta.id.0,
+        from: if is_own(&meta.from, account) {
+            "You".into()
+        } else {
+            display_name(&meta.from)
+        },
+        sender: meta.from.clone(),
+        to: meta.to.clone(),
+        cc: meta.cc.clone(),
+        bcc: meta.bcc.clone(),
+        reply_to: meta.reply_to.clone(),
+        can_reply_all: crate::compose::can_reply_all(meta, own),
+        can_reply_list: crate::compose::list_address(meta, own).is_some(),
+        message_id: meta.message_id.clone(),
+        account_name: account.name.clone(),
+        folders: folders
+            .iter()
+            .filter(|f| {
+                meta.folders.contains(&f.id)
+                    && !matches!(
+                        f.role,
+                        Some(FolderRole::All | FolderRole::Important | FolderRole::Starred)
+                    )
+            })
+            .map(|f| f.name.clone())
+            .collect(),
+        images_from: crate::html::images_from(&meta.from.email),
+        to_line: to_line(meta, account),
+        date: meta.date,
+        size: meta.size,
+        snippet: meta.snippet.clone(),
+        body: if html { Vec::new() } else { text_blocks(body) },
+        html: html || plain,
+        plain,
+        remote_content: html
+            && body
+                .html
+                .as_deref()
+                .is_some_and(crate::html::has_remote_content),
+        attachments: meta
+            .attachments
+            .iter()
+            .filter(|a| !a.inline)
+            .map(|a| AttachmentView {
+                part: a.part.clone(),
+                name: a.name.clone(),
+                size: a.size,
+                image: a.mime_type.starts_with("image/"),
+                mime_type: a.mime_type.clone(),
+            })
+            .collect(),
+        unread: !meta.flags.seen,
+        starred: meta.flags.starred,
+        loading: body.missing,
+        draft,
+        draft_key: meta
+            .message_id
+            .as_deref()
+            .filter(|_| draft)
+            .and_then(DraftMirror::key_in)
+            .map(str::to_owned),
     }
 }
 
@@ -411,6 +429,82 @@ mod tests {
         // A received message with a draft-like Message-ID is no draft; a draft written in
         // another app (in Drafts, its own Message-ID) is a draft of no local draft.
         assert_eq!(marks, [(false, None), (true, Some("k1")), (true, None)]);
+    }
+
+    /// A Message's view alone is its card in its thread: the card of a Message that is not stored
+    /// yet can be compared with the card of its stored copy.
+    #[test]
+    fn a_message_alone_reads_as_its_card_in_the_thread() {
+        let me = person(None, "me@example.com");
+        let lina = person(Some("Lina Haddad"), "lina@example.com");
+        let folders = [
+            folder(1, "Inbox", Some(FolderRole::Inbox)),
+            folder(2, "Sent", Some(FolderRole::Sent)),
+            folder(3, "Drafts", Some(FolderRole::Drafts)),
+            folder(4, "Travel", None),
+        ];
+        let received = MessageMeta {
+            attachments: vec![AttachmentInfo {
+                name: "itinerary.pdf".into(),
+                mime_type: "application/pdf".into(),
+                size: 86016,
+                part: "2".into(),
+                inline: false,
+            }],
+            ..message(
+                lina.clone(),
+                vec![me.clone()],
+                vec![FolderId(1), FolderId(4)],
+            )
+        };
+        let sent = MessageMeta {
+            id: MessageId(8),
+            flags: Flags {
+                seen: true,
+                ..Flags::default()
+            },
+            ..message(me.clone(), vec![lina.clone()], vec![FolderId(2)])
+        };
+        let drafted = MessageMeta {
+            id: MessageId(9),
+            message_id: Some(DraftMirror::message_id_of("k1")),
+            ..message(me, vec![lina], vec![FolderId(3)])
+        };
+        let thread = [
+            (
+                received,
+                MessageBody {
+                    text: Some("Hi".into()),
+                    html: Some("<p>Hi <img src=\"https://cdn.example.com/a.png\"></p>".into()),
+                    missing: false,
+                },
+            ),
+            (
+                sent,
+                MessageBody {
+                    text: Some("Thanks!\n\nSee you".into()),
+                    html: None,
+                    missing: false,
+                },
+            ),
+            (
+                drafted,
+                MessageBody {
+                    missing: true,
+                    ..MessageBody::default()
+                },
+            ),
+        ];
+        let account = account();
+        let own = [account.address.as_str()];
+        let view = reader(&thread, &account, &folders, &own);
+        for (n, (meta, body)) in thread.iter().enumerate() {
+            assert_eq!(
+                message_view(meta, body, &account, &folders, &own),
+                view.messages[n],
+                "message {n}"
+            );
+        }
     }
 
     #[test]

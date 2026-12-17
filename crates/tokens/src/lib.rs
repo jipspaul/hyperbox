@@ -11,6 +11,7 @@ pub mod import;
 pub mod model;
 pub mod qml;
 pub mod shadow;
+pub mod spring;
 pub mod stock;
 pub mod system;
 pub mod theme;

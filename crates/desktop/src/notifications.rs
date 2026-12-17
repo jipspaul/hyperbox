@@ -2,7 +2,7 @@
 //! implementation and the app's rules (who, when, one per account) stay OS-independent
 //! (docs/adr/0010). On Linux: [`Freedesktop`] (org.freedesktop.Notifications, as Geary
 //! uses it) or, inside a Flatpak sandbox, [`Portal`] (org.freedesktop.portal.Notification).
-//! On macOS: [`Mac`] (UserNotifications). [`fake`] records calls for tests.
+//! On macOS: [`Mac`] (UserNotifications). Windows has none yet. [`fake`] records calls for tests.
 //! Also the permission to run in the background (the XDG Background portal; open at login on
 //! macOS). The desktop owns presentation, expiry, Do Not Disturb and the token that activates
 //! the mail window after a click.
@@ -16,6 +16,8 @@ mod linux;
 mod macos;
 #[cfg(target_os = "linux")]
 mod portal;
+#[cfg(windows)]
+mod windows;
 
 use std::future::Future;
 use std::sync::LazyLock;
@@ -30,6 +32,8 @@ pub use linux::{System, allowed, connect, read_background, request_background};
 pub use macos::{Mac, System, allowed, connect, read_background, request_background};
 #[cfg(target_os = "linux")]
 pub use portal::Portal;
+#[cfg(windows)]
+pub use windows::{System, allowed, connect, read_background, request_background};
 
 /// The app ID: the desktop entry, the D-Bus name and the Wayland app ID. A dev profile has its
 /// own (`hyperbox_core::profile`), so it runs beside an installed Hyperbox.

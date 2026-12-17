@@ -1,4 +1,5 @@
-//! The path of a Unix socket in a profile folder (the launcher socket, the agents' socket). A
+//! The path of a Unix socket in a profile folder (the launcher socket, the agents' socket), and
+//! on Windows the name of the named pipe that stands in for it ([`pipe_name`]). A
 //! socket address holds at most [`SUN_PATH_MAX`] bytes, and a profile folder under a long XDG
 //! path can be longer. On Linux a path that does not fit goes through the open folder's
 //! `/proc/self/fd` entry, which is short for any folder; elsewhere the path is used as it is
@@ -56,6 +57,20 @@ impl SocketPath {
     }
 }
 
+/// The named pipe that stands for the socket `name` in `dir` on Windows: one name for each
+/// folder, so two profiles never share a pipe. Pipe names have no folders, so the folder is a
+/// hash of its path (FNV-1a over its UTF-16, case folded as Windows paths are).
+pub fn pipe_name(dir: &Path, name: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for unit in dir.to_string_lossy().to_lowercase().encode_utf16() {
+        for byte in unit.to_le_bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    format!(r"\\.\pipe\hyperbox-{hash:016x}-{name}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -66,6 +81,20 @@ mod tests {
         let socket = SocketPath::new(dir.path(), "a.sock").unwrap();
         assert_eq!(socket.path, dir.path().join("a.sock"));
         assert!(socket._folder.is_none());
+    }
+
+    #[test]
+    fn each_folder_has_its_own_pipe() {
+        let a = pipe_name(Path::new("C:/Users/a/Hyperbox"), "agents.sock");
+        assert_eq!(
+            a,
+            pipe_name(Path::new("c:/users/A/hyperbox"), "agents.sock")
+        );
+        assert_ne!(
+            a,
+            pipe_name(Path::new("C:/Users/b/Hyperbox"), "agents.sock")
+        );
+        assert!(a.starts_with(r"\\.\pipe\hyperbox-") && a.ends_with("-agents.sock"));
     }
 
     #[cfg(target_os = "linux")]

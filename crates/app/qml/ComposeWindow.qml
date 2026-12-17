@@ -7,7 +7,8 @@ import Hyperbox.Ui
 // main window, and stays when that window closes. The app ID groups it with Hyperbox.
 // Esc, the close button and the window's own close keep the draft (`closeRequested`); the flow
 // hides the window and keeps it for the next pop out. The composition's toasts show here (`toast`,
-// over the text): the person may not see the main window.
+// over the text): the person may not see the main window. Its send's pill is a SendToast with
+// motions of its own (`pills`): a morph cannot cross windows.
 Window {
     id: win
 
@@ -15,6 +16,7 @@ Window {
     property var state: null
     readonly property alias form: form
     readonly property alias toast: toast
+    readonly property alias pills: pills
     // True while the flow lets the window close for good (the app quits).
     property bool closing: false
     signal closeRequested()
@@ -45,8 +47,12 @@ Window {
         focus: true
         onCloseClicked: win.closeRequested()
     }
-    Toast {
+    SendToast {
         id: toast
         parent: form.toastArea
+    }
+    SendPillMotion {
+        id: pills
+        windowMode: true
     }
 }

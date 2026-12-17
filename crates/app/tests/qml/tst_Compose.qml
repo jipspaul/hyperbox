@@ -7,7 +7,10 @@ import "../../../ui/tests/support"
 // Run by crates/app/tests/qml.rs. Compose, reply and forward on the mail engine, with
 // real key events: C, a suggested recipient, Ctrl Enter, the undo toast and Z; Esc keeps the text;
 // R and reply all; F; and the quit warning while mail waits in the Outbox (Cancel, Send now and
-// quit, Quit anyway), on a stand-in window. Mail leaves only to the demo source, in memory.
+// quit, Quit anyway), on a stand-in window. The warning holds each countdown: its seconds stand
+// still, Cancel starts it again from the same second, and Quit anyway leaves no held row. A quit in
+// the same turn as a Send counts that send; a refused send ends the warning that counted it, and the
+// quit is cancelled once. Mail leaves only to the demo source, in memory.
 Item {
     id: test
     readonly property bool busy: driver.busy
@@ -38,10 +41,15 @@ Item {
     }
     // The app's quit, which Main.qml does; here it only counts.
     property int quits: 0
+    property int cancels: 0
     Connections {
         target: shell.compose
         function onQuitRequested() { test.quits += 1 }
+        function onQuitCancelled() { test.cancels += 1 }
     }
+    // The countdown's seconds when the warning held it.
+    property int frozen: -1
+    function record() { return compose.sends.recordOf(test.outbox[0]?.id ?? -1) }
     // A QObject, as the window's QQuickCloseEvent: from Qt 6.12 a handler gets a copy of a JS
     // object, so it could not refuse the close.
     QtObject {
@@ -171,12 +179,29 @@ Item {
                   check(compose.quitDialog.title === "1 message is waiting to be sent", "the title counts, got " + compose.quitDialog.title)
                   check(compose.quitDialog.confirmText === "Send now and quit" && compose.quitDialog.alternativeText === "Quit anyway", "the choices")
                   check(test.Window.activeFocusItem && test.Window.activeFocusItem.text === "Cancel", "Cancel has the focus")
+                  check(compose.heldOutbox === test.outbox[0].id, "the warning holds the countdown")
+              } },
+            { what: "the engine holds it", until: () => test.outbox[0]?.heldMs > 0,
+              then: () => test.frozen = compose.sends.secondsLeft(test.record()) },
+            { what: "its seconds stand still while the warning shows", until: () => driver.waited >= 1200,
+              then: () => {
+                  check(test.outbox[0].heldMs > 0 && compose.sends.secondsLeft(test.record()) === test.frozen,
+                        "frozen at " + test.frozen + "s, got " + compose.sends.secondsLeft(test.record()))
                   // A plain Enter cancels; it never sends.
                   key(Qt.Key_Return)
               } },
             { what: "Enter cancels and keeps Hyperbox open", until: () => !compose.quitDialog.visible,
               then: () => {
                   check(fakeWindow.closed === 0 && !compose.quitWhenSent, "nothing closes")
+                  check(test.cancels === 1, "the quit is cancelled once, got " + test.cancels)
+                  check(compose.heldOutbox === -1 && toast.visible && toast.countdown, "the countdown starts again, with its toast")
+                  check(toast.countdownTime <= test.frozen * 1000 && toast.remaining > 0.9,
+                        "its toast counts the rest the warning held, got " + toast.countdownTime + " ms at " + toast.remaining)
+              } },
+            { what: "the countdown goes on from the same second", until: () => test.outbox[0]?.heldMs === null
+                  && compose.sends.secondsLeft(test.record()) < test.frozen,
+              then: () => {
+                  check(compose.sends.secondsLeft(test.record()) === test.frozen - 1, "one second later, got " + compose.sends.secondsLeft(test.record()))
                   tryClose()
               } },
             { what: "the warning again", until: () => quitDialogOpen(),
@@ -199,8 +224,12 @@ Item {
               } },
             { what: "the reply is queued", until: () => test.outbox.length === 1,
               then: () => tryClose() },
-            { what: "the warning a third time", until: () => quitDialogOpen(),
-              then: () => compose.quitDialog.chooseAlternative() },
+            { what: "the warning a third time", until: () => quitDialogOpen() && compose.heldOutbox === test.outbox[0]?.id,
+              then: () => {
+                  compose.quitDialog.chooseAlternative()
+                  // Before the quit's own wait for the engine, so the release is not lost.
+                  check(compose.heldOutbox === -1, "Quit anyway lets the countdown go at once")
+              } },
             // The app quits when the warning's exit ends, as after Send now and quit. A key
             // during that exit goes to the closing dialog, not the shortcut.
             { what: "Quit anyway quits now; the reply waits for the next start", until: () => fakeWindow.closed === 2 && !compose.quitDialog.visible,
@@ -208,8 +237,9 @@ Item {
                   check(test.outbox.length === 1, "the reply stays in the Outbox")
                   check(test.quits === 2, "the app quits again, got " + test.quits)
                   compose.quitting = false
-                  key(Qt.Key_C)
               } },
+            // Else the next start keeps its held seconds.
+            { what: "Quit anyway leaves no held row", until: () => test.outbox[0]?.heldMs === null, then: () => key(Qt.Key_C) },
             { what: "a new message to keep", until: () => sheet.opened,
               then: () => {
                   sheet.bodyEditor.insert(0, "Not sent yet.")
@@ -237,6 +267,46 @@ Item {
                   check(!quitDialogOpen(), "a draft on disk requires no quit warning")
                   check(test.quits === 2, "a window close alone does not quit the app")
               } },
+            { what: "a reply sent and a quit in one turn", until: () => !compose.replying && closeEvent.accepted, then: () => {
+                toast.close()
+                key(Qt.Key_R)
+            } },
+            { what: "the reply box", until: () => compose.replying && reply.editor.activeFocus, then: () => {
+                reply.editor.insert(0, "Before the quit.")
+                // Ctrl Enter's send, then the quit, before the ack can come.
+                reply.send()
+                tryClose()
+                check(!closeEvent.accepted && compose.quitDialog.visible && compose.quitDialog.title === "1 message is waiting to be sent",
+                      "the warning counts the send on its way, got " + compose.quitDialog.title)
+            } },
+            { what: "the warning for the send on its way", until: () => quitDialogOpen() && test.outbox.length === 1, then: () => {
+                test.cancels = 0
+                compose.quitDialog.reject()
+            } },
+            { what: "cancelled once", until: () => !compose.quitDialog.visible, then: () => {
+                check(test.cancels === 1, "quitCancelled once, got " + test.cancels)
+                compose.undo(test.outbox[0].id)
+            } },
+            { what: "the reply is back", until: () => compose.replying && test.outbox.length === 0 && !compose.sends.records.some(r => r.phase !== "sent"),
+              then: () => reply.discardClicked() },
+            // It waits for the countdown's toast to close first.
+            { what: "Draft discarded", until: () => toast.visible && toast.message === "Draft discarded" && !compose.toastClosing,
+              then: () => toast.close() },
+            { what: "a refused send and a quit in one turn", until: () => !compose.replying && !toast.visible, then: () => {
+                test.cancels = 0
+                // The engine refuses it: it answers a message of this run that is gone.
+                compose.send({ key: 9001, kind: "reply", account: shell.accounts[0].id, message: -1000, thread: -1,
+                               recipients: [{ name: "Lina Haddad", email: "lina@example.com", field: "to", invalid: false }],
+                               subject: "Re: Gone", text: "To a message that is gone." }, { checked: true })
+                tryClose()
+                check(compose.quitDialog.visible && compose.quitDialog.title === "1 message is waiting to be sent",
+                      "the warning counts it, got " + compose.quitDialog.title)
+            } },
+            { what: "the refusal ends the warning", until: () => !compose.quitDialog.visible && toast.visible && toast.error, then: () => {
+                check(test.cancels === 1 && test.quits === 2, "the quit is cancelled once, got " + test.cancels + ", quits " + test.quits)
+                check(toast.message === "The original message is gone." && !compose.sends.records.some(r => r.phase !== "sent"),
+                      "the refusal shows, got " + toast.message)
+            } },
             { what: "the toast closes", then: () => toast.dismiss() },
             { what: "the toast is closed", until: () => !toast.visible },
         ]

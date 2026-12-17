@@ -56,6 +56,7 @@ Item {
     AddAccount {
         id: flow
         anchors.fill: parent
+        googleSignIn: true
         firstRun: false
         openUrl: url => test.opened = url
         raiseWindow: () => test.raised += 1

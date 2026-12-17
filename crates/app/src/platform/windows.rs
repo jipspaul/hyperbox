@@ -1,0 +1,78 @@
+//! Windows: the notification-area icon in place of a tray, with the new-mail count on the
+//! taskbar button; the app's identity and registrations (toasts, Default apps, the link scheme,
+//! the start at login); background priority for the work that waits.
+
+use std::path::Path;
+
+use super::Platform;
+use crate::tray::TrayBackend;
+
+pub mod tray;
+// The bridge file sits in `src/`: the cxx-qt build wants every bridge file in one folder.
+#[path = "../windows_ffi.rs"]
+mod windows_ffi;
+
+use windows_ffi::ffi;
+
+pub struct Windows;
+
+impl Platform for Windows {
+    /// Qt's Windows theme: native file dialogs and the system font.
+    fn qt_platform_theme(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Fusion, Qt's choice on Linux: Qt's Windows styles draw the stock controls in the system's
+    /// look, and they need Qt Widgets in the package.
+    fn quick_controls_style(&self) -> Option<&'static str> {
+        Some("Fusion")
+    }
+
+    /// The notification-area icon (`tray`); the window hides on close while it shows.
+    fn tray(&self) -> Box<dyn TrayBackend> {
+        Box::new(tray::NotificationArea::default())
+    }
+
+    fn install_label(&self) -> &'static str {
+        "Windows app"
+    }
+
+    /// The process's identity (the taskbar groups its windows and pins it by it, toasts carry
+    /// it), then the registrations of this executable (`hyperbox_desktop::windows::install`), at
+    /// each start, so an updated or moved install points to its new path.
+    fn integrate(&self, _data_home: &Path) {
+        use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+        let id: Vec<u16> = hyperbox_core::profile::APP_ID
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        // SAFETY: a NUL-terminated string; called before any window exists.
+        unsafe { SetCurrentProcessExplicitAppUserModelID(id.as_ptr()) };
+        let registered = std::env::current_exe()
+            .map_err(|e| e.to_string())
+            .and_then(|exe| hyperbox_desktop::windows::install::register(&exe));
+        if let Err(e) = registered {
+            log::warn!("Windows does not know this install of Hyperbox: {e}");
+        }
+    }
+
+    fn uninstall(&self) {
+        if let Err(e) = hyperbox_desktop::windows::install::unregister() {
+            log::warn!("the Windows registrations were not removed: {e}");
+        }
+    }
+
+    /// The taskbar button whose badge shows the new-mail count.
+    fn prepare_main_window(&self, engine: std::pin::Pin<&mut cxx_qt_lib::QQmlApplicationEngine>) {
+        ffi::hyperbox_app_taskbar_follow(engine);
+    }
+
+    /// Background mode: the lowest CPU, I/O and memory priority for this thread.
+    fn lower_priority(&self) {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+        };
+        // SAFETY: changes this thread's own priority.
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };
+    }
+}

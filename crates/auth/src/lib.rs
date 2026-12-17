@@ -43,6 +43,8 @@
 
 mod client_file;
 mod config;
+#[cfg(windows)]
+mod credentials;
 mod error;
 pub mod grants;
 mod id_token;
@@ -66,6 +68,8 @@ pub use config::{
     CALENDAR_EVENTS_SCOPE, CALENDAR_READONLY_SCOPE, CLIENT_ID_VAR, CLIENT_SECRET_VAR, ClientError,
     Endpoints, GMAIL_SCOPE, GoogleClient, OAuthClient,
 };
+#[cfg(windows)]
+pub use credentials::Credentials;
 pub use issuers::{
     CALENDARS_SCOPE, ClientKind, FASTMAIL, FASTMAIL_CALENDAR, FASTMAIL_JMAP, FASTMAIL_MAIL, GOOGLE,
     GOOGLE_MAIL, IdentityClaim, IssuerId, JMAP_SCOPES, MAIL_SCOPE, MICROSOFT,
@@ -82,12 +86,14 @@ pub use registration::forget as forget_registration;
 pub use secret_service::SecretService;
 pub use secrets::{BOOKING_ACCOUNT, INSTALL_SECRETS, MemorySecrets, SecretKind, Secrets};
 
-/// The system's keyring: the Secret Service on Linux, the Keychain on macOS. Both connect with
-/// `connect()` and check with `ready()`.
+/// The system's keyring: the Secret Service on Linux, the Keychain on macOS, the Credential
+/// Manager on Windows. Each connects with `connect()` and checks with `ready()`.
 #[cfg(target_os = "linux")]
 pub type SystemSecrets = SecretService;
 #[cfg(target_os = "macos")]
 pub type SystemSecrets = Keychain;
+#[cfg(windows)]
+pub type SystemSecrets = Credentials;
 pub use tokens::Tokens;
 
 /// The old name of [`OAuth`], for the app until its sign-in moves to profiles.

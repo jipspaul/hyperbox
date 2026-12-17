@@ -1,6 +1,10 @@
 //! A real fatal signal in a child process: the handler writes the stack, the process still ends
 //! by the signal, and the report reads back with its frames in the crashing function. And a
 //! hung thread answers the sampling signal with its stack.
+//!
+//! Unix only: POSIX signals. Windows reports crashes through its exception filter, which no
+//! test drives yet.
+#![cfg(unix)]
 
 use std::path::PathBuf;
 use std::process::Command;

@@ -17,6 +17,7 @@ pub struct Tokens {
     pub shadow: ThemedFamily,
     pub duration: Family,
     pub easing: Family,
+    pub spring: Family,
     pub timing: Family,
     pub gesture: Family,
 }

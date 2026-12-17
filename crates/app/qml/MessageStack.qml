@@ -24,6 +24,36 @@ ColumnLayout {
     property Flickable flickable
     // The thread's account is offline: its files cannot download now.
     property bool offline: false
+    // The person's own messages on their way in this thread (SendTracker.outgoingFor): each is an
+    // OutgoingCard after the messages older than it, and `sends` is the tracker they come from.
+    property var outgoing: []
+    property Item sends: null
+    // The outgoing cards made, oldest first.
+    property var outgoingCards: []
+    // An outgoing card was made: the send's motion takes it before its first frame.
+    signal outgoingCardAdded(real outbox, Item card)
+    // A failed card's note: Try again, Edit (the composition goes back to its box), and the
+    // account's page for a sign-in or an approval.
+    signal sendRetryRequested(real outbox)
+    signal sendEditRequested(real outbox)
+    signal accountRequested(real account)
+    onOutgoingChanged: rebuild()
+    function outgoingCard(outbox) { return outgoingCards.find(card => card.outbox === outbox) ?? null }
+    // The outgoing card that stands for message `id`: its pending id, or its copy's id once the
+    // copy synced.
+    function outgoingOf(id) {
+        if (id === -1) return null
+        return outgoingCards.find(card => card.messageId === id || card.target === id) ?? null
+    }
+    // A message of the thread (view::MessageView), or of an outgoing card: the preview of its
+    // pending id, its copy's view for the copy's id.
+    function messageOf(id) {
+        if (byId[id]) return byId[id]
+        const card = outgoingOf(id)
+        if (!card) return null
+        return id === card.messageId ? card.view : card.copy ?? card.view
+    }
+    function showSender(anchor, message) { senderPopup.show(anchor, message) }
     // Cards and HTML show without motion (a compact window: the page push is the motion).
     property bool instantMotion: false
     // Remote images wait until the user allows them. Off by default (owner decision 2026-11-11);
@@ -66,13 +96,13 @@ ColumnLayout {
         // the sheet.
         canAttach: false
         canForward: true
-        quoteMissing: root.offline && root.byId[root.replyMessage]?.loading === true
+        quoteMissing: root.offline && root.messageOf(root.replyMessage)?.loading === true
         forwardOffline: root.forwardBlocked(root.replyMessage) !== ""
     }
     // Forward needs the body and its files (old-mail.md Part 2): offline without the body, it
     // waits for the network. The reason, or "" when Forward works.
     function forwardBlocked(id) {
-        return offline && byId[id]?.loading === true ? qsTr("Connect to the internet to forward this message.") : ""
+        return offline && messageOf(id)?.loading === true ? qsTr("Connect to the internet to forward this message.") : ""
     }
     readonly property ReplyDraftLine draftLine: ReplyDraftLine {
         joined: true
@@ -99,16 +129,22 @@ ColumnLayout {
     // Esc in the box with its card open: the card closes the box first.
     signal replyCloseRequested()
     readonly property bool replyFocus: replyEditor.showFocus
-    // The message that R, Shift R and F answer: the one with keyboard focus, else the newest.
+    // The message that R, Shift R and F answer: the one with keyboard focus, else the newest. Your
+    // own message on its way is its copy once synced, else its pending id.
     function keyTarget() {
-        for (let item = root.Window.activeFocusItem; item; item = item.parent)
+        for (let item = root.Window.activeFocusItem; item; item = item.parent) {
             if (item.messageStackCard === true) return item.messageId
+            if (item.outgoingCard === true) return item.target
+        }
+        const newest = items.length ? items[items.length - 1] : null
+        if (newest?.kind === "outgoing") return outgoingOf(newest.messageId)?.target ?? newest.messageId
         return messages.length ? messages[messages.length - 1].id : -1
     }
+    // The kit card of message `id`, also of an outgoing card.
     function cardOf(id) {
         for (const card of liveCards)
             if (card.messageId === id) return card
-        return null
+        return outgoingOf(id)?.card ?? null
     }
     function focusReplyButton(id) { cardOf(id)?.focusReplyButton() }
     // The text selected in message `id`'s page, to `done` ("" for none): a reply quotes it alone.
@@ -119,7 +155,7 @@ ColumnLayout {
     }
     // The forwarded message's sender and date, for its card in the reply box.
     function forwardedOf(id) {
-        const m = byId[id]
+        const m = messageOf(id)
         return m ? [m.from, Format.mailTime(m.date)].filter(Boolean).join(" · ") : ""
     }
     // The box opened: the reader scrolls in the same motion, only as far as needed to show the
@@ -129,32 +165,40 @@ ColumnLayout {
     signal replyRevealed()
     // Reply on a collapsed message expands it; the box opens in the same motion.
     onReplyMessageChanged: {
-        if (replyMessage < 0) return
+        // An outgoing card opens itself, and its copy is no card of the reader's state.
+        if (replyMessage < 0 || outgoingOf(replyMessage)) return
         if (openMessages[replyMessage] !== true) expandClicked(replyMessage)
     }
     function revealReply() {
+        const target = replyRevealTarget()
+        if (target < 0) return
+        replyRevealed()
+        revealMotion.stop()
+        if (instantMotion || Theme.motionScale === 0) {
+            flickable.contentY = target
+        } else {
+            revealMotion.to = target
+            revealMotion.start()
+        }
+    }
+    // The contentY that shows the whole box (revealReply), or -1 when the box shows. A send's
+    // unfold moves the page there itself, with a glide.
+    function replyRevealTarget() {
         const card = cardOf(replyMessage)
         const f = flickable
-        if (!card || !f) return
+        if (!card || !f) return -1
         const top = card.mapToItem(f.contentItem, 0, 0).y
         const bottom = top + card.finalHeight
         const boxTop = bottom - card.replyTarget
         const viewTop = f.contentY
-        if (boxTop >= viewTop && bottom <= viewTop + f.height) return
+        if (boxTop >= viewTop && bottom <= viewTop + f.height) return -1
         let target = Math.max(f.originY, Math.min(bottom - f.height, boxTop - 64))
         const fold = replyEditor.quoteFold
         if (fold.visible) {
             const foldBottom = bottom - replyEditor.height + fold.mapToItem(replyEditor, 0, fold.height).y + 12
             if (foldBottom > target + f.height) target = Math.min(bottom - f.height, foldBottom - f.height)
         }
-        replyRevealed()
-        revealMotion.stop()
-        if (instantMotion || Theme.motionScale === 0) {
-            f.contentY = target
-        } else {
-            revealMotion.to = target
-            revealMotion.start()
-        }
+        return target
     }
     // A box that opens with its thread (Undo of Send and archive brings both back) opens while
     // the cards above it still take their heights: for a moment, each growth of the content
@@ -192,16 +236,21 @@ ColumnLayout {
         if (history) history.setChoice("details", id, visible)
         else localDetails = copyWith(localDetails, id, visible)
     }
-    function detailsVisible(id) { return expandedDetails[id] === true }
+    function detailsVisible(id) { return expandedDetails[id] === true || (!byId[id] && outgoingOf(id)?.detailsShown === true) }
+    // An outgoing card keeps its own details: the reader's state never holds a pending id.
     function toggleDetails(id) {
+        const outgoing = byId[id] ? null : outgoingOf(id)
+        if (outgoing) return outgoing.toggleDetails()
         if (!byId[id]) return
         if (!openMessages[id]) expandClicked(id)
         setDetails(id, !detailsVisible(id))
     }
     // The focused card wins. Otherwise the newest open message is the reader's keyboard target.
     function contextId() {
-        for (let item = root.Window.activeFocusItem; item; item = item.parent)
+        for (let item = root.Window.activeFocusItem; item; item = item.parent) {
             if (item.messageStackCard === true) return item.messageId
+            if (item.outgoingCard === true) return item.target
+        }
         for (let i = messages.length - 1; i >= 0; --i)
             if (openMessages[messages[i].id]) return messages[i].id
         return -1
@@ -269,6 +318,8 @@ ColumnLayout {
     // The app gives memory back (every window hidden for a while, the system short of memory): a
     // page on the shelf goes with its drawing and textures; the next open makes it again.
     function dropShelved(page) {
+        const pending = Object.keys(pendingPages).find(id => pendingPages[id] === page)
+        if (pending !== undefined) return forgetPending(Number(pending))
         if (!shelfPages.some(e => e.page === page)) return
         shelfPages = shelfPages.filter(e => e.page !== page)
         page.destroy()
@@ -288,12 +339,19 @@ ColumnLayout {
     // The page for `document`, laid out or still laying out (a long newsletter takes half a second
     // on the layout thread): the body waits for it rather than laying the same document out again.
     function takePage(message, document) {
+        if (message < -1) {
+            const page = pendingPages[message]
+            if (!page || page.html !== document) return null
+            pendingPages = without(pendingPages, message)
+            return page
+        }
         const entry = shelfPages.find(e => e.message === message && e.page.html === document && !e.page.failed)
         if (!entry) return null
         shelfPages = shelfPages.filter(e => e !== entry)
         return entry.page
     }
     function givePage(message, page, prepared) {
+        if (message < -1) return keepPending(message, page)
         if (preparedPages <= 0 || page.failed) return page.destroy()
         // Off its card: its inputs no longer follow the body that showed it.
         for (const name of ["html", "images", "instant", "knownHeight"]) page[name] = page[name]
@@ -349,9 +407,84 @@ ColumnLayout {
     Connections {
         target: root.reader
         function onHtmlReady(message, images, look, themed, document) {
+            const pending = root.pendingAsks[message]
+            if (pending && pending.images === images && pending.look === look && pending.themed === themed && document)
+                root.makePending(pending, document)
             const request = root.preparing[message]
             if (request && request.images === images && request.look === look && request.themed === themed && document)
                 root.shelve(request, document)
+        }
+        function onOutboxPreviewed(outbox, json) {
+            const r = root.sends?.recordOf(outbox) ?? null
+            const answer = JSON.parse(json)
+            if (r && r.mode === "now" && root.sends.isReply(r.kind) && answer.view) root.preparePending(answer.view)
+        }
+    }
+    // The pages of your own messages on their way, by pending id: each is laid out at the reader's
+    // width as soon as its preview comes, so its card has its final height in its first frame.
+    // One page per send, outside every quota of the shelf, also with no prepared pages; it goes
+    // with its send.
+    property var pendingPages: ({})
+    // The pending pages that wait for their document, by pending id.
+    property var pendingAsks: ({})
+    function without(object, key) {
+        const copy = Object.assign({}, object)
+        delete copy[key]
+        return copy
+    }
+    function preparePending(view) {
+        const message = view.id
+        const inset = cardInset()
+        const width = pageWidth > 0 ? pageWidth : root.width - 2 * inset
+        // With no card on screen, the reader's width is not known: the card lays its page out.
+        if (!reader || message > -2 || pendingPages[message] || inset === 0 || width <= 0) return
+        const images = !root.blockRemoteImages || root.imagesFrom.includes(view.images_from)
+        const look = view.plain ? root.look + ";--hb-bleed:" + inset + "px" : root.look
+        const request = { message, images, look, themed: root.themedFor(message), width: width + (view.plain ? inset : 0) }
+        pendingAsks = copyWith(pendingAsks, message, request)
+        const document = reader.html(message, images, look, request.themed)
+        if (document) makePending(request, document)
+    }
+    function makePending(request, document) {
+        if (pendingAsks[request.message] !== request) return
+        pendingAsks = without(pendingAsks, request.message)
+        // Over several frames, never in one with the reader's motion.
+        const made = pageComponent.incubateObject(shelf, { html: document, width: request.width, images: request.images },
+            Qt.Asynchronous)
+        const keep = () => keepPending(request.message, made.object)
+        if (made.status === Component.Ready) keep()
+        else made.onStatusChanged = status => { if (status === Component.Ready) keep() }
+    }
+    // A pending page made, or back from its card: it waits on the shelf while its send lives.
+    function keepPending(message, page) {
+        if (page.failed || !sends?.recordOf(-message - 1)) return page.destroy()
+        // Off its card: its inputs no longer follow the body that showed it.
+        for (const name of ["html", "images", "instant", "knownHeight"]) page[name] = page[name]
+        page.listenForImages(false)
+        page.parent = shelf
+        page.width = page.width
+        const old = pendingPages[message]
+        if (old && old !== page) old.destroy()
+        pendingPages = copyWith(pendingPages, message, page)
+    }
+    function forgetPending(message) {
+        pendingAsks = without(pendingAsks, message)
+        const page = pendingPages[message]
+        if (!page) return
+        pendingPages = without(pendingPages, message)
+        page.destroy()
+    }
+    // The height of the page that waits for the card of `message`, 0 when it is not laid out yet.
+    function pendingHeight(message) {
+        const page = pendingPages[message]
+        return page?.measured ? page.pageHeight : 0
+    }
+    // A send went: its page goes too.
+    Connections {
+        target: root.sends
+        function onRevisionChanged() {
+            for (const id of Object.keys(root.pendingPages).concat(Object.keys(root.pendingAsks)))
+                if (!root.sends.recordOf(-Number(id) - 1)) root.forgetPending(Number(id))
         }
     }
     // The card padding a plain-text page runs into (MessageCard.inset), from a card on screen.
@@ -400,7 +533,7 @@ ColumnLayout {
         clipboard.clear()
     }
     function copyMessageId(id) {
-        const header = byId[id]?.message_id
+        const header = messageOf(id)?.message_id
         if (!header) return
         copyText("<" + header + ">")
         copied(qsTr("Message ID copied."))
@@ -478,7 +611,7 @@ ColumnLayout {
     function stackItems() {
         if (!messages.length) return []
         const message = id => ({ kind: "message", key: "m" + id, messageId: id, foldIds: "" })
-        if (!history) return messages.map(m => message(m.id))
+        if (!history) return withOutgoing(messages.map(m => message(m.id)))
         if (!plan) return null
         const planned = new Set()
         const items = plan.items.map(item => {
@@ -491,7 +624,24 @@ ColumnLayout {
                      messageId: -1, foldIds: JSON.stringify(item.ids) }
         })
         if (planned.size !== messages.length || messages.some(m => !planned.has(m.id))) return null
-        return items
+        return withOutgoing(items)
+    }
+    // Each outgoing card after the items older than it (`at`: when it left, ms), before any newer
+    // message.
+    function withOutgoing(stacked) {
+        const out = stacked.slice()
+        for (const o of outgoing.slice().sort((a, b) => a.at - b.at)) {
+            let at = out.length
+            while (at > 0 && out[at - 1].kind === "message" && (byId[out[at - 1].messageId]?.date ?? 0) * 1000 > o.at) at--
+            out.splice(at, 0, { kind: "outgoing", key: o.key, messageId: o.messageId, foldIds: "" })
+        }
+        return out
+    }
+    // The newest item that is a message of the thread, not your own on its way: the reader's anchor.
+    function newestOf() {
+        for (let i = cards.count - 1; i >= 0; i--)
+            if (cards.get(i).kind !== "outgoing") return cardItems.itemAt(i)
+        return null
     }
     property var items: []
     // The stack is items[firstCard…]: a new thread makes its newest cards in the first frame and
@@ -519,7 +669,7 @@ ColumnLayout {
         }
         for (let i = firstCard; i < items.length; i++)
             if (i - firstCard >= cards.count || cards.get(i - firstCard).key !== items[i].key) cards.insert(i - firstCard, items[i])
-        newestCard = cardItems.itemAt(cards.count - 1)
+        newestCard = newestOf()
         olderCards.running = firstCard > 0
     }
     property int firstCard: 0
@@ -591,9 +741,10 @@ ColumnLayout {
         id: messageAttachments
         stack: root
         messages: root.messages
-        byId: root.byId
         offline: root.offline
     }
+    // The files of the outgoing cards' copies act through the stack's attachments.
+    readonly property alias attachmentActions: messageAttachments
     // For AppShell and the tests.
     readonly property alias previewer: messageAttachments.previewer
     readonly property alias saveDialog: messageAttachments.saveDialog
@@ -635,13 +786,28 @@ ColumnLayout {
     Repeater {
         id: cardItems
         model: cards
-        onItemAdded: (index, item) => { if (index === cards.count - 1) root.newestCard = item }
-        onItemRemoved: (index, item) => { if (item === root.newestCard) root.newestCard = null }
+        onItemAdded: (index, item) => {
+            if (item.outgoingCard === true) {
+                root.outgoingCards = root.outgoingCards.concat([item])
+                root.outgoingCardAdded(item.outbox, item)
+                return
+            }
+            if (index === cards.count - 1 || root.newestOf() === item) root.newestCard = item
+        }
+        onItemRemoved: (index, item) => {
+            if (item === root.newestCard) root.newestCard = null
+            if (item.outgoingCard === true) root.outgoingCards = root.outgoingCards.filter(card => card !== item)
+        }
         delegate: DelegateChooser {
             role: "kind"
             DelegateChoice { roleValue: "message"; delegate: cardComponent }
             DelegateChoice { roleValue: "fold"; delegate: foldGroup }
+            DelegateChoice { roleValue: "outgoing"; delegate: outgoingComponent }
         }
+    }
+    Component {
+        id: outgoingComponent
+        OutgoingCard { stack: root }
     }
 
     // One message: a card in the stack, or a row shown from a fold.
@@ -897,7 +1063,8 @@ ColumnLayout {
                     pool: root
                     onWidthChanged: if (width > 0 && !plain) root.pageWidth = width
                     onContextRequested: (anchor, x, y, page) => root.messageMenuRequested(card.message, anchor, x, y, false, page)
-                    onMeasured: height => PageHeights.remember(heightKey, height)
+                    // The heights file keeps the store's messages only.
+                    onMeasured: height => { if (card.messageId >= 0) PageHeights.remember(heightKey, height) }
                     onLinkActivated: url => root.link(url)
                     onReadingKey: event => root.flickable?.readingKey?.(event)
                 }

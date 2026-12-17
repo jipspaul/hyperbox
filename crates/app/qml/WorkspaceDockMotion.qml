@@ -9,9 +9,11 @@ WorkspaceTransition {
     property bool expanded: true
     shown: expanded
     duration: Theme.duration.slow
+    // The panel's width when open.
+    property real width: Theme.sidebarWidth
     // Whole pixels: the last frames of the ease land on the rest place, not 1 px short of it.
-    readonly property real visualWidth: Math.round(progress * Theme.sidebarWidth)
+    readonly property real visualWidth: Math.round(progress * width)
     // The panel's own move: it is under the rail when closed.
-    readonly property real panelShift: visualWidth - Theme.sidebarWidth
+    readonly property real panelShift: visualWidth - width
     readonly property bool moving: running
 }

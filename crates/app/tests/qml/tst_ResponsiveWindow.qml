@@ -95,6 +95,16 @@ Item {
                   const docked = findAny(shell, c => c.mailboxActivated !== undefined)
                   check(docked !== null && !docked.fill && docked.width === Theme.sidebarWidth, "the sidebar docks")
                   test.opened = shell.currentThread
+                  main.width = 1240
+              } },
+            // Docked, under rail + sidebar + list-width-min + reader-width-min (1288 px): the list
+            // and the reader go tight, and the reader ends inside the window.
+            { what: "expanded at 1240 px", until: () => shell.widthClass === "expanded" && shell.width === 1240 - Theme.railWidth,
+              then: () => {
+                  check(shell.tight, "the docked layout is tight under 1288 px")
+                  const end = reader.mapToItem(shell, reader.width, 0).x
+                  check(end <= shell.width, "the reader ends inside the window, at " + end + " of " + shell.width)
+                  check(reader.width >= Theme.readerWidthTight && list.width >= Theme.listWidthTight, "tight widths at least")
                   main.width = 1000
               } },
             { what: "medium at 1000 px", until: () => shell.widthClass === "medium" && !shell.docked,

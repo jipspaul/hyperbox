@@ -61,6 +61,8 @@ pub(super) struct Documents {
     // A new request for the same card cancels its older theme or image permission.
     pending: HashMap<(i64, bool), (Key, tokio::sync::oneshot::Sender<()>)>,
     slots: Arc<tokio::sync::Semaphore>,
+    // The pages asked for under a pending id while its preview is on its way.
+    awaited: HashMap<i64, Vec<Format>>,
 }
 
 impl Default for Documents {
@@ -70,6 +72,7 @@ impl Default for Documents {
             designed: HashMap::new(),
             pending: HashMap::new(),
             slots: Arc::new(tokio::sync::Semaphore::new(2)),
+            awaited: HashMap::new(),
         }
     }
 }
@@ -149,14 +152,38 @@ impl qobject::ThreadReader {
         )
     }
 
+    /// The preview of the pending id `message` came, or will not (`came` false): the pages asked
+    /// for while it was on its way are made now, or never.
+    pub(super) fn awaited_pages(mut self: Pin<&mut Self>, message: i64, came: bool) {
+        let Some(formats) = self.as_mut().rust_mut().documents.awaited.remove(&message) else {
+            return;
+        };
+        if came {
+            // A body kept just now has no page yet: each is a job that answers with htmlReady or
+            // textReady.
+            for format in formats {
+                self.as_mut().document(message, format);
+            }
+        }
+    }
+
     fn document(mut self: Pin<&mut Self>, message: i64, format: Format) -> QString {
-        // The shown thread's message, or one of a thread read ahead: its page is prepared before
-        // the thread opens.
+        // The shown thread's message, one of a thread read ahead (its page is prepared before the
+        // thread opens), or the person's own Message while it leaves (a pending id). The page of
+        // one whose preview is on its way is made when it comes (`awaited_pages`).
         let Some(body) = self
             .html
             .get(&message)
             .or_else(|| self.cache.iter().find_map(|read| read.html.get(&message)))
+            .or_else(|| self.previews.body(message))
         else {
+            if self.previews.coming(message) {
+                let mut rust = self.as_mut().rust_mut();
+                let formats = rust.documents.awaited.entry(message).or_default();
+                if !formats.contains(&format) {
+                    formats.push(format);
+                }
+            }
             return QString::default();
         };
         let key = Key {

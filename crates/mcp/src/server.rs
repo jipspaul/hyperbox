@@ -1,5 +1,6 @@
 //! The MCP server inside the running Hyperbox: a user-only Unix socket (`agents.sock` in the
-//! profile's home folder) that `hyperbox mcp --key …` relays to. A connection starts with one
+//! profile's home folder; on Windows a local named pipe, `ipc::pipe_name`) that
+//! `hyperbox mcp --key …` relays to. A connection starts with one
 //! hello line that holds the key; with a valid key, MCP runs on the rest of the stream until the
 //! agent leaves, or until a new key, a removal or the switch ends it.
 
@@ -14,9 +15,11 @@ use rmcp::model::{
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, ServiceExt};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{UnixListener, UnixStream};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+#[cfg(unix)]
+use tokio::net::UnixListener;
 
+#[cfg(unix)]
 use hyperbox_core::ipc::SocketPath;
 
 use crate::host::Host;
@@ -44,6 +47,7 @@ pub fn socket_path(home: &Path) -> PathBuf {
 
 /// Binds the socket in `home`, readable by this user only. A socket that another Hyperbox
 /// serves stays: `Ok(None)`. A socket file that no one serves (a crash) is replaced.
+#[cfg(unix)]
 pub fn bind(home: &Path) -> std::io::Result<Option<UnixListener>> {
     let endpoint = SocketPath::new(home, SOCKET)?;
     let path = &endpoint.path;
@@ -71,6 +75,7 @@ pub fn bind(home: &Path) -> std::io::Result<Option<UnixListener>> {
 }
 
 /// Accepts connections until the runtime stops.
+#[cfg(unix)]
 pub async fn serve<H: Host>(hub: Arc<Hub<H>>, listener: UnixListener) {
     loop {
         match listener.accept().await {
@@ -90,8 +95,68 @@ pub async fn serve<H: Host>(hub: Arc<Hub<H>>, listener: UnixListener) {
     }
 }
 
-async fn connection<H: Host>(hub: Arc<Hub<H>>, stream: UnixStream) -> std::io::Result<()> {
-    let (read, mut write) = stream.into_split();
+/// The pipe on Windows: the first instance of its name. A name that another process holds
+/// (`ERROR_ACCESS_DENIED` for a first instance) is another Hyperbox of this profile. The pipe
+/// takes no remote clients, and its default access list lets only this user (and the system)
+/// write to it; the key is checked as on Unix.
+#[cfg(windows)]
+pub struct Listener {
+    name: String,
+    next: tokio::net::windows::named_pipe::NamedPipeServer,
+}
+
+#[cfg(windows)]
+pub fn bind(home: &Path) -> std::io::Result<Option<Listener>> {
+    use tokio::net::windows::named_pipe::ServerOptions;
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    let name = hyperbox_core::ipc::pipe_name(home, SOCKET);
+    match ServerOptions::new()
+        .first_pipe_instance(true)
+        .reject_remote_clients(true)
+        .create(&name)
+    {
+        Ok(next) => Ok(Some(Listener { name, next })),
+        Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Accepts connections until the runtime stops: each connected instance serves one agent, and
+/// a new instance waits for the next.
+#[cfg(windows)]
+pub async fn serve<H: Host>(hub: Arc<Hub<H>>, listener: Listener) {
+    use tokio::net::windows::named_pipe::ServerOptions;
+    let Listener { name, mut next } = listener;
+    loop {
+        if let Err(e) = next.connect().await {
+            log::warn!("agents: accept failed: {e}");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            continue;
+        }
+        let waiting = ServerOptions::new()
+            .reject_remote_clients(true)
+            .create(&name);
+        let stream = match waiting {
+            Ok(waiting) => std::mem::replace(&mut next, waiting),
+            Err(e) => {
+                log::warn!("agents: the pipe did not open again: {e}");
+                return;
+            }
+        };
+        let hub = Arc::clone(&hub);
+        tokio::spawn(async move {
+            if let Err(e) = connection(hub, stream).await {
+                log::info!("an agent's connection ended: {e}");
+            }
+        });
+    }
+}
+
+async fn connection<H: Host, S>(hub: Arc<Hub<H>>, stream: S) -> std::io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+{
+    let (read, mut write) = tokio::io::split(stream);
     let mut read = BufReader::new(read);
     let mut line = Vec::new();
     // A hello is short and comes at once; anything else is not a relay.

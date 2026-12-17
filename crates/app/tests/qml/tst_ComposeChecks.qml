@@ -83,7 +83,8 @@ Item {
                   check(JSON.stringify(dialog.details) === JSON.stringify([test.fileLine]), "only the file, got " + JSON.stringify(dialog.details))
                   click(button("Send anyway"))
               } },
-            { what: "Send anyway sends it", until: () => !sheet.visible && test.outbox.length === 1 && compose.toast.visible,
+            // Z waits for the dialog's exit: until it has gone, the dialog takes the keys.
+            { what: "Send anyway sends it", until: () => !sheet.visible && !dialog.visible && test.outbox.length === 1 && compose.toast.visible,
               then: () => {
                   check(test.outbox[0].subject === "The plan", "the message is queued: " + JSON.stringify(test.outbox[0]))
                   key(Qt.Key_Z)

@@ -33,6 +33,9 @@ fn main() {
             println!("cargo::rustc-link-lib=static={lib}");
         }
         println!("cargo::rustc-link-search=native={}", archives.display());
+    } else if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        // The system's ICU (icu.dll, Windows 10 1903 and later), through the Windows SDK.
+        println!("cargo::rustc-link-lib=icu");
     } else {
         println!("cargo::rustc-link-lib=icui18n");
         println!("cargo::rustc-link-lib=icuuc");

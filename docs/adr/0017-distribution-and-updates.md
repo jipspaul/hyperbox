@@ -24,7 +24,7 @@ The owner chose the channels and rejected Flatpak (2026-11-21).
   - A cargo feature `updater` (on by default) includes it. A build against the system Qt (the draft source package) turns it off; `hyperbox-bin` has it, but finds no Velopack install.
 - **One app ID on every system:** `email.hyperbox.Hyperbox` (docs/adr/0009). It is the Windows AppUserModelID (notifications) and the macOS bundle ID.
 - **Release pipeline:** a git tag `vX.Y.Z` starts a GitHub Actions matrix (`ubuntu`, `windows-latest`, `macos-latest`). Each job builds the release binary, collects Qt (`linuxdeploy` or Velopack, `windeployqt`, `macdeployqt`), signs, notarizes on macOS and packs with `vpk`. A tag run is an exception to the "checks only when the owner asks" rule. The AUR package is updated from the release.
-- **Builds run on each system.** We do not cross-compile from Linux: WebEngine on Windows needs MSVC, and the macOS SDK, signing and notarization need Apple systems. Windows builds by hand in the `win11` VM; macOS builds only in CI.
+- **Builds run on each system.** We do not cross-compile from Linux: WebEngine on Windows needs MSVC, and the macOS SDK, signing and notarization need Apple systems. Windows builds by hand in the `win11` VM; macOS builds only in CI. (Windows: replaced by docs/adr/0028, 2026-12-16: with WebEngine gone (0022), Windows builds on Linux.)
 
 ## Risks to solve before the first AppImage
 1. **D-Bus activation (0009).** An AppImage installs no desktop entry and no D-Bus service file, and its path can change. On first run, and when its path changed, Hyperbox writes `~/.local/share/applications/email.hyperbox.Hyperbox.desktop` and `~/.local/share/dbus-1/services/email.hyperbox.Hyperbox.service` with the AppImage's path (`$APPIMAGE`).

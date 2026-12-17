@@ -9,7 +9,7 @@ use std::path::Path;
 use crate::crumbs::{self, Crumb};
 use crate::modules::{self, Module};
 use crate::names;
-use crate::signal::MAX_FRAMES;
+use crate::report::MAX_FRAMES;
 use crate::unwind;
 
 const HEADER: &str = "hyperbox stack 1";

@@ -18,8 +18,17 @@
 //! | `older-offline`, `older-busy`, `older-signin` | as `older`, but every older page fails: no network, a server that asks to wait 60 s, a sign-in that expired |
 //! | `fix-outlook`, `fix-fastmail`, `fix-consent`, `fix-bridge` | one Account needs the person (see [`Fix`]); the others sync as the demo |
 //! | `fix-smtp` | the Work Account is Microsoft 365 on IMAP and SMTP, and sends through Graph: its tenant turned SMTP AUTH off. Every Account syncs |
+//! | `send-slow` | as the demo; the server takes each send after [`SLOW_SEND`] |
+//! | `send-reject`, `send-signin`, `send-blocked` | as the demo; every send is refused for good (a recipient the server does not know), needs a new sign-in, or meets a submission that waits for an admin's approval (the mail still syncs) |
+//! | `send-offline` | as the demo; every send fails with no network, until a person refreshes (`MailService.retry()`) after the first such failure |
+//! | `send-busy` | as the demo; the first send fails at the server, the next try goes |
+//! | `send-copy` | as the demo; the next sync (a test starts it with `MailService.retry()`) brings the server's copy of each Message sent, as Gmail's sync gives it: headers and Gmail's preview. A copy's body comes when a reader asks for it, after [`SLOW`]. The sync also brings the server copies of the drafts Hyperbox keeps there, and takes away the ones it removed |
+//! | `send-copy-graph` | as `send-copy`, but every Account sends through Graph: Exchange writes its own MIME of a sent Message, so its copy lists no files before its body comes |
+//! | `send-copy-late` | as `send-copy`, but a sent Message's copy comes only with a sync that a person asked for (`MailService.retry()`), never with a timed poll |
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use hyperbox_core::contract::model::{
@@ -27,7 +36,7 @@ use hyperbox_core::contract::model::{
 };
 use hyperbox_core::contract::source::{
     Action, Applied, Change, Changes, MailCapabilities, MailSource, MailSubmission, Priority,
-    Progress, RemoteFolder, RemoteSummary, SearchPage, SentCopy, SyncCursor,
+    Progress, RemoteFolder, RemoteMessage, RemoteSummary, SearchPage, SentCopy, SyncCursor,
 };
 use hyperbox_core::contract::{Blocked, BoxFuture, Error, Result};
 use hyperbox_demo::DemoSource;
@@ -42,6 +51,10 @@ pub const SLOW_FILE: Duration = Duration::from_secs(4);
 
 /// The Messages of a `paged` first page: more threads than one list screen holds.
 pub const PAGED: usize = 30;
+
+/// How long the server takes a send in `send-slow`: long enough to see a send that is on the
+/// wire.
+pub const SLOW_SEND: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -58,6 +71,37 @@ pub enum Stage {
     Older(OlderEnd),
     Body(BodyEnd),
     Fix(Fix),
+    Send(SendEnd),
+    Copy(ServerCopy),
+}
+
+/// What the server does with a send in the `send-` stages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendEnd {
+    /// Takes it after [`SLOW_SEND`].
+    Slow,
+    /// Refuses a recipient, for good (`Rejected`).
+    Reject,
+    /// Refuses the sign-in (`Auth`).
+    SignIn,
+    /// Microsoft 365 needs an admin's approval to send (`Blocked::AdminConsent`): the
+    /// submission waits, the mail syncs.
+    Blocked,
+    /// Cannot be reached (`Offline`) until a person refreshes after the first failed send.
+    Offline,
+    /// Fails once (`Server`), then takes the next try.
+    Busy,
+}
+
+/// When the server's copy of a sent Message comes in the `send-copy` stages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerCopy {
+    /// With the next sync.
+    Next,
+    /// With the next sync; every Account sends through Graph.
+    Graph,
+    /// Only with a sync that a person asked for.
+    Late,
 }
 
 /// The Account that needs the person in the `fix-` stages: its syncs fail with [`Fix::error`]
@@ -289,7 +333,32 @@ impl Stage {
             "fix-consent" => Some(Stage::Fix(Fix::Consent)),
             "fix-bridge" => Some(Stage::Fix(Fix::Bridge)),
             "fix-smtp" => Some(Stage::Fix(Fix::Smtp)),
+            "send-slow" => Some(Stage::Send(SendEnd::Slow)),
+            "send-reject" => Some(Stage::Send(SendEnd::Reject)),
+            "send-signin" => Some(Stage::Send(SendEnd::SignIn)),
+            "send-blocked" => Some(Stage::Send(SendEnd::Blocked)),
+            "send-offline" => Some(Stage::Send(SendEnd::Offline)),
+            "send-busy" => Some(Stage::Send(SendEnd::Busy)),
+            "send-copy" => Some(Stage::Copy(ServerCopy::Next)),
+            "send-copy-graph" => Some(Stage::Copy(ServerCopy::Graph)),
+            "send-copy-late" => Some(Stage::Copy(ServerCopy::Late)),
             _ => None,
+        }
+    }
+
+    /// The demo Account `demo` as this stage has it: in a `fix-` stage the Account it names is
+    /// the provider's, and in `send-copy-graph` every Account is a Microsoft one that sends
+    /// through Graph. The demo's mail rules and settings stay.
+    pub fn account(self, demo: Account) -> Account {
+        match self {
+            Stage::Fix(fix) if fix.tone() == demo.tone => fix.account(demo),
+            Stage::Copy(ServerCopy::Graph) => Account {
+                calendar: demo.calendar,
+                semantics: demo.semantics,
+                settings: demo.settings,
+                ..super::microsoft::microsoft_account(demo.address, demo.name, demo.tone)
+            },
+            _ => demo,
         }
     }
 }
@@ -298,13 +367,30 @@ impl Stage {
 pub struct Staged {
     stage: Stage,
     demo: DemoSource,
-    /// `busy`: the server already said to wait once.
+    /// `busy`, `older` and `send-busy`: the server already failed once.
     waited: AtomicBool,
     sent_opened: AtomicBool,
     sync_ready: AtomicBool,
     body_attempts: AtomicUsize,
     /// The syncs left that fail in a `fix-` stage (0 for the other Accounts).
     refusals: AtomicUsize,
+    /// A person asked for a sync ([`MailSource::refresh`]) since the last sync began.
+    asked: AtomicBool,
+    /// `send-offline`: a send failed for want of the network.
+    offline_failed: AtomicBool,
+    /// `send-offline`: a person refreshed after that failure, and the network is back.
+    online: AtomicBool,
+    /// What the syncs of a `send-copy` stage brought of the server's copies.
+    brought: Mutex<Brought>,
+}
+
+/// What the syncs of a `send-copy` stage brought.
+#[derive(Default)]
+struct Brought {
+    /// The sent Messages whose copy came, from the first.
+    sent: usize,
+    /// The drafts' copies on the server as the last sync gave them, by id.
+    drafts: BTreeMap<String, Vec<u8>>,
 }
 
 impl Staged {
@@ -327,6 +413,10 @@ impl Staged {
                 Stage::Fix(fix) if fix.tone() == tone => fix.refusals(),
                 _ => 0,
             }),
+            asked: AtomicBool::new(false),
+            offline_failed: AtomicBool::new(false),
+            online: AtomicBool::new(false),
+            brought: Mutex::default(),
         }
     }
 
@@ -343,6 +433,60 @@ impl Staged {
             }
         }
         false
+    }
+
+    /// The server's answer to a send in a `send-` stage: `Ok` once it takes it.
+    async fn submit(&self, end: SendEnd) -> Result<()> {
+        match end {
+            SendEnd::Slow => {
+                tokio::time::sleep(SLOW_SEND).await;
+                Ok(())
+            }
+            SendEnd::Reject => Err(Error::Rejected(
+                "550 5.1.1 <lina@example.com>: no such user".into(),
+            )),
+            SendEnd::SignIn => Err(Error::Auth("demo: sign-in expired".into())),
+            SendEnd::Blocked => Err(Fix::Consent.error()),
+            SendEnd::Offline if !self.online.load(Ordering::SeqCst) => {
+                self.offline_failed.store(true, Ordering::SeqCst);
+                Err(Error::Offline("demo: no network".into()))
+            }
+            SendEnd::Busy if !self.waited.swap(true, Ordering::SeqCst) => Err(Error::Server {
+                message: "demo: the server is busy".into(),
+                retry_after: None,
+            }),
+            SendEnd::Offline | SendEnd::Busy => Ok(()),
+        }
+    }
+
+    /// What a sync of a `send-copy` stage brings of the server's copies: the copy of each
+    /// Message sent since the last one (in `send-copy-late`, only when a person asked for this
+    /// sync), and the drafts' copies that are new, changed or gone.
+    fn server_copies(&self, copy: ServerCopy) -> Vec<Change> {
+        let mut brought = self.brought.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut changes = Vec::new();
+        let asked = self.asked.swap(false, Ordering::SeqCst);
+        if copy != ServerCopy::Late || asked {
+            let copies = self.demo.sent_copies(brought.sent);
+            brought.sent += copies.len();
+            changes.extend(copies.into_iter().map(gmail_copy));
+        }
+        let mut drafts = BTreeMap::new();
+        for draft in self.demo.draft_copies() {
+            if brought.drafts.get(&draft.remote_id) != Some(&draft.raw) {
+                changes.push(Change::New(draft.clone()));
+            }
+            drafts.insert(draft.remote_id, draft.raw);
+        }
+        changes.extend(
+            (brought.drafts.keys())
+                .filter(|id| !drafts.contains_key(*id))
+                .map(|id| Change::Deleted {
+                    remote_id: id.clone(),
+                }),
+        );
+        brought.drafts = drafts;
+        changes
     }
 }
 
@@ -399,16 +543,30 @@ impl MailSource for Staged {
                 | Stage::Empty
                 | Stage::Search
                 | Stage::SlowFiles
-                | Stage::Fix(_) => {}
+                | Stage::Fix(_)
+                | Stage::Send(_)
+                | Stage::Copy(_) => {}
             }
             let mut page = self.demo.sync(since, limit).await?;
             if self.stage == Stage::Search {
                 page.changes
                     .retain(|c| !matches!(c, Change::New(m) if m.remote_id.ends_with("-c1")));
             }
+            if let Stage::Copy(copy) = self.stage {
+                page.changes.extend(self.server_copies(copy));
+            }
             self.sync_ready.store(true, Ordering::Release);
             Ok(page)
         })
+    }
+
+    /// A person's refresh: in `send-copy-late` the next sync brings the copies, and in
+    /// `send-offline` the network is back once a send failed.
+    fn refresh(&self) {
+        self.asked.store(true, Ordering::SeqCst);
+        if self.offline_failed.load(Ordering::SeqCst) {
+            self.online.store(true, Ordering::SeqCst);
+        }
     }
 
     fn folder_page<'a>(
@@ -476,22 +634,7 @@ impl MailSource for Staged {
                         if first_sent && m.remote_id.ends_with("-c1") {
                             return None;
                         }
-                        let end = m
-                            .raw
-                            .windows(4)
-                            .position(|w| w == b"\r\n\r\n")
-                            .map_or(m.raw.len(), |n| n + 4);
-                        Some(Change::Summary(RemoteSummary {
-                            arrived: false,
-                            remote_id: m.remote_id,
-                            provider_thread: m.provider_thread,
-                            folders: m.folders,
-                            flags: m.flags,
-                            received: m.received,
-                            headers: m.raw[..end].to_vec(),
-                            snippet: String::new(),
-                            size: m.raw.len() as u64,
-                        }))
+                        Some(Change::Summary(summary(m, String::new())))
                     })
                     .collect();
             }
@@ -579,6 +722,12 @@ impl MailSource for Staged {
                 self.demo.body(remote_id).await
             });
         }
+        if let Stage::Copy(_) = self.stage {
+            return Box::pin(async move {
+                tokio::time::sleep(SLOW).await;
+                self.demo.body(remote_id).await
+            });
+        }
         if self.stage == Stage::BodyRetry {
             match self.body_attempts.fetch_add(1, Ordering::Relaxed) {
                 0 => return Box::pin(async { Err(Error::Offline("demo: no network".into())) }),
@@ -601,6 +750,18 @@ impl MailSource for Staged {
             return Box::pin(async { Err(Error::Offline("demo: background offline".into())) });
         }
         self.body(remote_id)
+    }
+
+    /// In the `send-copy` stages nothing downloads in the background: a copy stays without its
+    /// body until a reader asks, so a test sees it as the sync saved it.
+    fn try_prefetch_body<'a>(
+        &'a self,
+        remote_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>>> {
+        if let Stage::Copy(_) = self.stage {
+            return Box::pin(async { Ok(None) });
+        }
+        Box::pin(async move { self.prefetch_body(remote_id).await.map(Some) })
     }
 
     fn attachment<'a>(
@@ -662,7 +823,12 @@ impl MailSubmission for Staged {
         raw: &'a [u8],
         thread: Option<&'a str>,
     ) -> BoxFuture<'a, Result<SentCopy>> {
-        self.demo.send(raw, thread)
+        Box::pin(async move {
+            if let Stage::Send(end) = self.stage {
+                self.submit(end).await?;
+            }
+            self.demo.send(raw, thread).await
+        })
     }
 }
 
@@ -671,15 +837,26 @@ fn headers_only(change: Change) -> Change {
     let Change::New(m) = change else {
         return change;
     };
+    let snippet = hyperbox_mime::parse(&m.raw, AccountId(0), &m.remote_id, None)
+        .map(|(meta, _)| meta.snippet)
+        .unwrap_or_default();
+    Change::Summary(summary(m, snippet))
+}
+
+/// The server's copy of a sent Message as Gmail's sync gives it: headers and Gmail's preview.
+fn gmail_copy(m: RemoteMessage) -> Change {
+    let snippet = gmail_snippet(&m.raw);
+    Change::Summary(summary(m, snippet))
+}
+
+/// `m` as its headers and `snippet`: its body stays on the server.
+fn summary(m: RemoteMessage, snippet: String) -> RemoteSummary {
     let end = m
         .raw
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
         .map_or(m.raw.len(), |n| n + 4);
-    let snippet = hyperbox_mime::parse(&m.raw, AccountId(0), &m.remote_id, None)
-        .map(|(meta, _)| meta.snippet)
-        .unwrap_or_default();
-    Change::Summary(RemoteSummary {
+    RemoteSummary {
         arrived: false,
         remote_id: m.remote_id,
         provider_thread: m.provider_thread,
@@ -689,11 +866,32 @@ fn headers_only(change: Change) -> Change {
         headers: m.raw[..end].to_vec(),
         snippet,
         size: m.raw.len() as u64,
-    })
+    }
+}
+
+/// The preview Gmail gives a Message, as Hyperbox's Gmail adapter passes it on: its plain text
+/// as one line, the quote and its header too, at most 200 characters. Hyperbox's own preview
+/// stops before a quote, so the two differ for every reply.
+fn gmail_snippet(raw: &[u8]) -> String {
+    let body = hyperbox_mime::parse(raw, AccountId(0), "", None)
+        .map(|(_, body)| body)
+        .unwrap_or_default();
+    let text = (body.text)
+        .or_else(|| body.html.as_deref().map(hyperbox_mime::html_text))
+        .unwrap_or_default();
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    line.chars().take(200).collect()
 }
 
 #[cfg(test)]
 mod tests {
+    use hyperbox_core::contract::model::{
+        Address, Draft, DraftAttachment, MailBackend, SubmitBackend,
+    };
+    use hyperbox_core::contract::source::DraftMirror;
+    use hyperbox_demo::demo_accounts;
+    use tokio::time::Instant;
+
     use super::*;
 
     #[test]
@@ -702,6 +900,268 @@ mod tests {
         assert_eq!(Stage::parse("loading"), Some(Stage::Loading));
         assert_eq!(Stage::parse("Busy"), None);
         assert_eq!(Stage::parse(""), None);
+        for (value, stage) in [
+            ("send-slow", Stage::Send(SendEnd::Slow)),
+            ("send-reject", Stage::Send(SendEnd::Reject)),
+            ("send-signin", Stage::Send(SendEnd::SignIn)),
+            ("send-blocked", Stage::Send(SendEnd::Blocked)),
+            ("send-offline", Stage::Send(SendEnd::Offline)),
+            ("send-busy", Stage::Send(SendEnd::Busy)),
+            ("send-copy", Stage::Copy(ServerCopy::Next)),
+            ("send-copy-graph", Stage::Copy(ServerCopy::Graph)),
+            ("send-copy-late", Stage::Copy(ServerCopy::Late)),
+        ] {
+            assert_eq!(Stage::parse(value), Some(stage), "{value}");
+        }
+        for unknown in ["send", "send-copy-", "send-copy-Late", "send-signIn"] {
+            assert_eq!(Stage::parse(unknown), None, "{unknown}");
+        }
+    }
+
+    /// The bytes of a reply with its quote and a file, as Hyperbox builds them.
+    fn reply(message_id: &str) -> Vec<u8> {
+        let lina = Address {
+            name: Some("Lina Haddad".into()),
+            email: "lina@example.com".into(),
+        };
+        let draft = Draft {
+            from: Some(Address {
+                name: None,
+                email: "omar@example.org".into(),
+            }),
+            to: vec![lina],
+            subject: "Re: Flight change for Friday".into(),
+            text: "Push it to 10:30, please.\n\n\
+                   On Mon, 9 Nov 2026 at 09:41, Lina Haddad <lina@example.com> wrote:\n\
+                   > Hi! Quick heads-up"
+                .into(),
+            attachments: vec![DraftAttachment {
+                name: "plan.pdf".into(),
+                mime_type: "application/pdf".into(),
+                data: b"%PDF-1.4 the plan".to_vec(),
+                content_id: None,
+            }],
+            ..Draft::default()
+        };
+        hyperbox_mime::build(&draft, hyperbox_demo::DEMO_NOW, message_id).unwrap()
+    }
+
+    /// Each `send-` stage answers a send as it says; a send the server refuses leaves nothing on
+    /// it.
+    #[tokio::test(start_paused = true)]
+    async fn each_send_stage_ends_as_it_says() {
+        let raw = reply("a@example.org");
+        let stage = |end| Staged::new(Stage::Send(end), 1);
+        let sent = |staged: &Staged| staged.demo.recorded().sent.len();
+
+        let slow = stage(SendEnd::Slow);
+        let started = Instant::now();
+        assert!(slow.send(&raw, None).await.is_ok());
+        assert!(started.elapsed() >= SLOW_SEND);
+        assert_eq!(sent(&slow), 1);
+
+        let reject = stage(SendEnd::Reject);
+        for _ in 0..2 {
+            let refused = reject.send(&raw, None).await;
+            assert!(
+                matches!(&refused, Err(Error::Rejected(text))
+                    if text == "550 5.1.1 <lina@example.com>: no such user"),
+                "{refused:?}"
+            );
+        }
+        let signin = stage(SendEnd::SignIn);
+        assert!(matches!(signin.send(&raw, None).await, Err(Error::Auth(_))));
+        let blocked = stage(SendEnd::Blocked);
+        assert!(matches!(
+            blocked.send(&raw, None).await,
+            Err(Error::Blocked {
+                reason: Blocked::AdminConsent,
+                help: Some(_),
+            })
+        ));
+        assert_eq!(sent(&reject) + sent(&signin) + sent(&blocked), 0);
+
+        let busy = stage(SendEnd::Busy);
+        let first = busy.send(&raw, None).await;
+        assert!(matches!(first, Err(Error::Server { .. })), "{first:?}");
+        assert!(first.unwrap_err().is_transient());
+        assert!(busy.send(&raw, None).await.is_ok(), "the next try goes");
+        assert_eq!(sent(&busy), 1);
+
+        let offline = stage(SendEnd::Offline);
+        // A refresh before any send fails (an open of a view) brings no network.
+        offline.refresh();
+        for _ in 0..2 {
+            let failed = offline.send(&raw, None).await;
+            assert!(matches!(failed, Err(Error::Offline(_))), "{failed:?}");
+        }
+        offline.refresh();
+        assert!(
+            offline.send(&raw, None).await.is_ok(),
+            "the network is back"
+        );
+        assert_eq!(sent(&offline), 1);
+    }
+
+    /// The first sync of the demo mail, and its cursor.
+    async fn synced(staged: &Staged) -> SyncCursor {
+        let first = staged.sync(None, 1000).await.unwrap();
+        assert!(!first.more);
+        first.cursor
+    }
+
+    /// The copies a sync from `cursor` brings.
+    async fn brought(staged: &Staged, cursor: &SyncCursor) -> Vec<Change> {
+        staged.sync(Some(cursor), 50).await.unwrap().changes
+    }
+
+    /// The one copy a sync from `cursor` brings.
+    async fn one(staged: &Staged, cursor: &SyncCursor) -> Change {
+        let [change] = <[Change; 1]>::try_from(brought(staged, cursor).await).unwrap();
+        change
+    }
+
+    /// The next sync brings the server's copy of each Message sent, once, as Gmail's sync gives
+    /// it: headers and a preview that is not Hyperbox's. Its body comes only to a reader, after
+    /// a while; its files open from it.
+    #[tokio::test(start_paused = true)]
+    async fn the_next_sync_brings_the_sent_copies() {
+        let staged = Staged::new(Stage::Copy(ServerCopy::Next), 1);
+        let cursor = synced(&staged).await;
+        assert!(brought(&staged, &cursor).await.is_empty());
+        let raw = reply("a@example.org");
+        let named = staged.send(&raw, Some("t-flight")).await.unwrap();
+        assert_eq!(named, SentCopy::ServerKept(Some("demo-sent-1".into())));
+
+        let Change::Summary(copy) = one(&staged, &cursor).await else {
+            panic!("a copy without its body");
+        };
+        let (ours, _) = hyperbox_mime::parse(&raw, AccountId(0), "", None).unwrap();
+        let (headers, _) = hyperbox_mime::parse(&copy.headers, AccountId(0), "", None).unwrap();
+        assert_eq!(copy.remote_id, "demo-sent-1");
+        assert_eq!(copy.provider_thread.as_deref(), Some("t-flight"));
+        assert_eq!(copy.folders, ["SENT"]);
+        assert!(copy.flags.seen && !copy.flags.draft);
+        assert_eq!(headers.message_id.as_deref(), Some("a@example.org"));
+        assert_eq!(copy.size, raw.len() as u64);
+        assert_eq!(ours.snippet, "Push it to 10:30, please.");
+        assert!(
+            copy.snippet
+                .starts_with("Push it to 10:30, please. On Mon, 9 Nov 2026")
+                && copy.snippet.contains("<lina@example.com> wrote: > Hi!"),
+            "Gmail's preview: {}",
+            copy.snippet
+        );
+        assert!(brought(&staged, &cursor).await.is_empty(), "it came once");
+
+        assert_eq!(staged.try_prefetch_body("demo-sent-1").await.unwrap(), None);
+        let asked = Instant::now();
+        assert_eq!(staged.body("demo-sent-1").await.unwrap(), raw);
+        assert!(asked.elapsed() >= SLOW);
+        let file = &ours.attachments[0];
+        assert_eq!(
+            staged.attachment("demo-sent-1", &file.part).await.unwrap(),
+            b"%PDF-1.4 the plan"
+        );
+        assert!(matches!(
+            staged.body("demo-sent-2").await,
+            Err(Error::NotFound(_))
+        ));
+
+        // A new Message starts a thread of its own.
+        staged.send(&reply("b@example.org"), None).await.unwrap();
+        let Change::Summary(new) = one(&staged, &cursor).await else {
+            panic!("a copy without its body");
+        };
+        assert_eq!(new.provider_thread.as_deref(), Some("demo-sent-2"));
+    }
+
+    /// In `send-copy-late` a copy comes only with a sync that a person asked for after it was
+    /// sent: not with a timed poll, and not with a refresh from before.
+    #[tokio::test(start_paused = true)]
+    async fn a_late_copy_comes_when_a_person_asks() {
+        let staged = Staged::new(Stage::Copy(ServerCopy::Late), 1);
+        let cursor = synced(&staged).await;
+        staged.refresh();
+        assert!(brought(&staged, &cursor).await.is_empty());
+        staged.send(&reply("a@example.org"), None).await.unwrap();
+        assert!(brought(&staged, &cursor).await.is_empty(), "a timed poll");
+        staged.refresh();
+        let copy = one(&staged, &cursor).await;
+        assert!(
+            matches!(&copy, Change::Summary(copy) if copy.remote_id == "demo-sent-1"),
+            "{copy:?}"
+        );
+        assert!(brought(&staged, &cursor).await.is_empty(), "it came once");
+    }
+
+    /// Each sync brings the server copies of the drafts that Hyperbox keeps there: a new or
+    /// changed one, and the removal of one it took back.
+    #[tokio::test]
+    async fn the_copy_stages_echo_the_kept_drafts() {
+        let staged = Staged::new(Stage::Copy(ServerCopy::Next), 1);
+        let cursor = synced(&staged).await;
+        let key = "01234567-89ab-4cde-8fab-0123456789ab";
+        let message_id = DraftMirror::message_id_of(key);
+        let mirror = |revision| DraftMirror::new(key, revision, [7; 32]).unwrap();
+        let first = reply(&message_id);
+        staged.mirror_draft(&mirror(1), Some(&first)).await.unwrap();
+
+        let Change::New(draft) = one(&staged, &cursor).await else {
+            panic!("the draft's copy, with its body");
+        };
+        assert_eq!(draft.remote_id, format!("demo-draft-{message_id}"));
+        assert_eq!(draft.folders, ["DRAFT"]);
+        assert!(draft.flags.draft && draft.flags.seen);
+        assert_eq!(draft.provider_thread, None);
+        assert_eq!(draft.raw, first);
+        assert!(brought(&staged, &cursor).await.is_empty(), "unchanged");
+
+        let mut second = first.clone();
+        second.extend_from_slice(b"Or 11, if that is easier.\r\n");
+        staged
+            .mirror_draft(&mirror(2), Some(&second))
+            .await
+            .unwrap();
+        let changed = one(&staged, &cursor).await;
+        assert!(
+            matches!(&changed, Change::New(d) if d.raw == second),
+            "{changed:?}"
+        );
+        staged.mirror_draft(&mirror(3), None).await.unwrap();
+        assert_eq!(
+            one(&staged, &cursor).await,
+            Change::Deleted {
+                remote_id: draft.remote_id
+            }
+        );
+        assert!(brought(&staged, &cursor).await.is_empty());
+    }
+
+    /// `send-copy-graph` makes every demo Account a Microsoft one that sends through Graph, with
+    /// the demo's mail, names and settings; a `fix-` stage changes only the Account it names.
+    #[test]
+    fn a_stage_gives_the_accounts_it_names_their_provider() {
+        for demo in demo_accounts() {
+            let graph = Stage::Copy(ServerCopy::Graph).account(demo.clone());
+            assert_eq!(graph.profile, ProfileId::Microsoft);
+            assert_eq!(
+                (&graph.mail.backend, &graph.submit.backend),
+                (&MailBackend::Graph, &SubmitBackend::Graph)
+            );
+            assert_eq!(
+                Account {
+                    profile: demo.profile,
+                    mail: demo.mail.clone(),
+                    submit: demo.submit.clone(),
+                    ..graph
+                },
+                demo
+            );
+            assert_eq!(Stage::Copy(ServerCopy::Next).account(demo.clone()), demo);
+            let consent = Stage::Fix(Fix::Consent).account(demo.clone());
+            assert_eq!(consent == demo, demo.tone != Fix::Consent.tone());
+        }
     }
 
     #[tokio::test]

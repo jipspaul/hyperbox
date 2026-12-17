@@ -6,9 +6,10 @@
 //! that [`OAuthClient::from_config_for`](crate::OAuthClient::from_config_for) reads, and the
 //! project ID, so the setup can name the project. It is private (mode 600), as the loader asks.
 
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use serde::Deserialize;
@@ -102,13 +103,13 @@ pub fn save_google_client(client: &ImportedClient, home: &Path) -> io::Result<()
         client.secret.as_str(),
         client.project_id
     ));
-    let mut out = OpenOptions::new()
+    let mut out = hyperbox_core::private_fs::file_options()
         .write(true)
         .create(true)
         .truncate(true)
-        .mode(0o600)
         .open(&tmp)?;
     // A temporary file left by an earlier cut keeps its mode: make it private again.
+    #[cfg(unix)]
     out.set_permissions(fs::Permissions::from_mode(0o600))?;
     out.write_all(text.as_bytes())?;
     out.sync_all()?;
@@ -189,14 +190,18 @@ mod tests {
         // A client file written by hand, readable by others, is replaced.
         fs::create_dir_all(&home).unwrap();
         fs::write(home.join("google.env"), "HYPERBOX_GOOGLE_CLIENT_ID=old\n").unwrap();
+        #[cfg(unix)]
         fs::set_permissions(home.join("google.env"), fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(own_google_project(&home), None);
 
         let client = read_google_client(DESKTOP.as_bytes()).unwrap();
         save_google_client(&client, &home).unwrap();
         let file = home.join("google.env");
-        let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
+        #[cfg(unix)]
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         assert!(!home.join("google.env.hyperbox-tmp").exists());
 
         let loaded = OAuthClient::load(&GOOGLE, |_| None, &file).unwrap();

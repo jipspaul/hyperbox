@@ -60,6 +60,7 @@ pub(crate) fn each(mut f: impl FnMut(u64, &[u8])) {
 }
 
 /// The wall clock in ms. `clock_gettime` is safe in a signal handler.
+#[cfg(unix)]
 pub(crate) fn now_ms() -> u64 {
     let mut t = libc::timespec {
         tv_sec: 0,
@@ -68,6 +69,21 @@ pub(crate) fn now_ms() -> u64 {
     // SAFETY: `t` is a valid timespec to fill.
     unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut t) };
     t.tv_sec as u64 * 1000 + t.tv_nsec as u64 / 1_000_000
+}
+
+/// The wall clock in ms, from the system time as a `FILETIME` (100 ns steps since 1601).
+#[cfg(windows)]
+pub(crate) fn now_ms() -> u64 {
+    /// 1601-01-01 to 1970-01-01, in ms.
+    const UNIX_EPOCH_MS: u64 = 11_644_473_600_000;
+    let mut time = windows_sys::Win32::Foundation::FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    // SAFETY: fills a valid FILETIME, no other effect.
+    unsafe { windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime(&mut time) };
+    let steps = (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+    (steps / 10_000).saturating_sub(UNIX_EPOCH_MS)
 }
 
 #[cfg(test)]

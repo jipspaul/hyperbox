@@ -16,7 +16,9 @@ use hyperbox_core::contract::source::{
 };
 use hyperbox_core::demo::demo;
 use hyperbox_core::mail::ThreadSummary;
-use hyperbox_demo::{DEMO_NOW, DemoSource, LONG_THREAD, LONG_THREAD_LIST, demo_accounts};
+use hyperbox_demo::{
+    DEMO_NOW, DemoSource, LONG_THREAD, LONG_THREAD_LIST, QUOTED_IMAGES, demo_accounts,
+};
 
 #[test]
 fn demo_now_is_a_tuesday_at_ten_utc() {
@@ -120,11 +122,12 @@ fn served() -> Vec<Served> {
     }
     let mut out: Vec<Served> = threads
         .into_iter()
-        // The long thread of the LongThread board has no row: it is only in Travel.
+        // The long thread of the LongThread board and the quoted images thread have no row:
+        // they are only in Travel.
         .filter(|(_, messages)| {
-            !messages
-                .iter()
-                .any(|(_, meta, _)| meta.subject.ends_with(LONG_THREAD))
+            !messages.iter().any(|(_, meta, _)| {
+                meta.subject.ends_with(LONG_THREAD) || meta.subject.ends_with(QUOTED_IMAGES)
+            })
         })
         .map(|(thread, mut messages)| {
             messages.sort_by_key(|(_, meta, _)| meta.date);
@@ -385,9 +388,9 @@ fn attachments_are_the_parts_bytes() {
         let missing = block_on(source.attachment("nothing", "2"));
         assert!(matches!(missing, Err(Error::NotFound(_))));
     }
-    // Thread 1's itinerary, the four rows with an attachment, and the 7 more files of
-    // "Contract draft v3".
-    assert_eq!(seen, 12);
+    // Thread 1's itinerary, the four rows with an attachment, the 7 more files of
+    // "Contract draft v3" and the photo of "Venue photos".
+    assert_eq!(seen, 13);
 }
 
 #[test]

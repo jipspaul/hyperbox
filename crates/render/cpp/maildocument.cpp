@@ -218,8 +218,16 @@ void MailDocument::setHtml(const QString& html)
     m_requested.clear();
     m_wanted.clear();
     clearSelection();
+    setFailed(false);
     emit htmlChanged();
     scheduleLayout(html.isEmpty() ? "html-empty" : "html");
+}
+
+void MailDocument::setFailed(bool failed)
+{
+    if (m_failed == failed) return;
+    m_failed = failed;
+    emit failedChanged();
 }
 
 void MailDocument::setMarkAttribute(const QString& attribute)
@@ -665,6 +673,7 @@ void MailDocument::applyLayout(const LayoutResultPtr& result)
         trimMemory();
         return;
     }
+    if (!result->container && same) setFailed(true);
     if (!result->container || !(current || same)) {
         // Its document goes in the worker, not in a frame here. The page's own document stays,
         // or went with this job (then the next layout parses the changed document anyway).
@@ -1065,9 +1074,10 @@ void MailDocument::supplyImage(const QUrl& url, const QByteArray& bytes)
     // first answer; once all have answered, it runs after a short settle.
     const bool outstanding = std::any_of(m_requested.cbegin(), m_requested.cend(),
                                          [this](const QString& asked) { return !m_sources.contains(asked); });
-    if (raw.isEmpty()) {
-        // An image that could not be fetched draws nothing: no layout for it alone, and a layout
-        // that waits for the others comes sooner when it was the last one on its way.
+    if (raw.isEmpty() && !key.startsWith(QLatin1String("cid:"), Qt::CaseInsensitive)) {
+        // A remote image that could not be fetched draws nothing: no layout for it alone, and a
+        // layout that waits for the others comes sooner when it was the last one on its way. A
+        // part the host could not find lays out with the rest: it draws a placeholder.
         if (!outstanding && m_imagesSettle->isActive()) m_imagesSettle->start(IMAGES_SETTLE);
         return;
     }

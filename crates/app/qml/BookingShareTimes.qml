@@ -17,6 +17,8 @@ Popover {
     footPadding: [12, 12]
     // The draft: insertText, replaceText(start, end, text), caret().
     property Item editor: null
+    // The path that opened it, for the usage count when the times go in.
+    property string via: ""
     readonly property int most: 6
 
     readonly property var activeTypes: BookingKit.eventTypes.filter(t => t.active)
@@ -97,6 +99,7 @@ Popover {
     }
     submit: () => {
         if (!picked.length) return
+        if (via) Analytics.count("booking_share", via)
         root.accept()
     }
 

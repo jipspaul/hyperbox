@@ -16,6 +16,8 @@ import Hyperbox.Ui
 //     }
 // It has the form's properties, functions and signals. Esc closes the suggestions first, then the
 // sheet (the draft stays). Ctrl Shift Enter pops it out (`popOutClicked`).
+// The send's own motion can take the sheet's place: `arriveQuietly()` and `leaveQuietly()` open and
+// close it with no motion of its own, and its dim comes and goes at once.
 T.Popup {
     id: control
 
@@ -72,6 +74,7 @@ T.Popup {
     readonly property alias noticeBanner: form.noticeBanner
     property alias bodyLocked: form.bodyLocked
     property alias sendReason: form.sendReason
+    property alias inert: form.inert
 
     signal modeChosen(string mode)
     signal snippetChosen(int index, int from, int to)
@@ -110,6 +113,23 @@ T.Popup {
 
     onAboutToShow: form.focusFirst()
 
+    // Opens and closes with no enter or exit motion, the dim at once. The form shows whole: the last
+    // exit left it faded out.
+    property bool quiet: false
+    function arriveQuietly() {
+        form.opacity = 1
+        form.scale = 1
+        form.y = 0
+        quiet = true
+        open()
+        quiet = false
+    }
+    function leaveQuietly() {
+        quiet = true
+        close()
+        quiet = false
+    }
+
     // .hb-sheet: 640 px wide, at most the window's width; centered, 96 px from the top (the Compose
     // artboard). A modal places itself (docs/adr/0003).
     parent: T.Overlay.overlay
@@ -120,7 +140,9 @@ T.Popup {
     padding: 0
     modal: true
     focus: true
-    T.Overlay.modal: Scrim {}
+    // While the send waits for the app, the sheet stays: no Esc, no press outside closes it.
+    closePolicy: form.inert ? T.Popup.NoAutoClose : T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
+    T.Overlay.modal: Scrim { instant: control.quiet }
 
     contentItem: ComposeForm {
         id: form
@@ -129,6 +151,8 @@ T.Popup {
     }
 
     // In: opacity, translateY 8 → 0 and scale 0.985 → 1 over duration-slow (ease-enter).
-    enter: Transition { PopIn { target: form; fromY: 8; fromScale: 0.985; duration: Theme.duration.slow } }
-    exit: Transition { PopOut { target: form } }
+    enter: quiet ? null : popIn
+    exit: quiet ? null : popOut
+    readonly property Transition popIn: Transition { PopIn { target: form; fromY: 8; fromScale: 0.985; duration: Theme.duration.slow } }
+    readonly property Transition popOut: Transition { PopOut { target: form } }
 }

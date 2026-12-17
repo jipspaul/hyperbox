@@ -1,7 +1,9 @@
 //! The demo mail: the threads of `demo.json` as RFC 5322 messages, built with
 //! [`hyperbox_mime::build`].
 
-use hyperbox_core::contract::model::{Address, Draft, DraftAttachment, Flags, Timestamp};
+use hyperbox_core::contract::model::{
+    AccountId, Address, Draft, DraftAttachment, Flags, Timestamp,
+};
 use hyperbox_core::demo::Demo;
 use hyperbox_core::mail::ThreadSummary;
 
@@ -30,6 +32,7 @@ const READER_DATES: [Timestamp; 2] = [
 /// Gmail-like Folder ids.
 pub const INBOX: &str = "INBOX";
 pub const SENT: &str = "SENT";
+pub const DRAFTS: &str = "DRAFT";
 pub const TRASH: &str = "TRASH";
 pub const STARRED: &str = "STARRED";
 pub const TRAVEL: &str = "Label_1";
@@ -251,6 +254,7 @@ pub fn mail(demo: &Demo, tone: u8, owner: &str) -> Vec<DemoMessage> {
     }
     if tone == 1 {
         out.extend(long_thread(owner));
+        out.extend(quoted_images_thread(owner));
     }
     out.sort_by_key(|m| std::cmp::Reverse(m.date));
     out
@@ -402,6 +406,105 @@ fn long_thread(owner: &str) -> Vec<DemoMessage> {
         }
     }
     out
+}
+
+/// A thread whose reply quotes an image by `cid:` (Outlook names it image001.jpg) without sending
+/// the part again: the reader finds it in the first mail. The quote also names an image that no
+/// mail of the thread has. In Travel, as the long thread, so the approved Inbox keeps its rows.
+pub const QUOTED_IMAGES: &str = "Venue photos";
+const QUOTED_IMAGES_ROW: usize = 101;
+const PHOTO_ID: &str = "image001.jpg@01DB4C2A.5E6F7A80";
+const QUOTED_IMAGES_FIRST: &str = "<div><p>Hi Lina,</p><p>This is the balcony of the venue, \
+    as it looks today:</p><p><img src=\"cid:image001.jpg@01DB4C2A.5E6F7A80\" width=\"400\" \
+    alt=\"image001.jpg\"></p><p>The terrace fits all 24 of us for the welcome drinks. The room \
+    for the talks is on the floor below, with the projector and two whiteboards.</p><p>The floor \
+    plan follows when the venue sends it.</p><p>Karim</p></div>";
+const QUOTED_IMAGES_REPLY: &str = "<div><p>Looks great, let us book it.</p><p>Lina</p></div>\
+    <blockquote type=\"cite\"><p>On Thu, Karim Mansour &lt;karim.mansour@example.org&gt; \
+    wrote:</p><p>Hi Lina,</p><p>This is the balcony of the venue, as it looks today:</p><p><img \
+    src=\"cid:image001.jpg@01DB4C2A.5E6F7A80\" width=\"400\" alt=\"image001.jpg\"></p><p>The \
+    terrace fits all 24 of us for the welcome drinks. The room for the talks is on the floor \
+    below, with the projector and two whiteboards.</p><p>The floor plan follows when the venue \
+    sends it:</p><p><img src=\"cid:image002.png@01DB4C2A.5E6F7A80\" width=\"300\" \
+    height=\"160\" alt=\"image002.png\"></p><p>See you on Monday.</p><p>Karim</p></blockquote>";
+
+/// Whether `m` is of the quoted images thread.
+pub(crate) fn quoted_images(m: &DemoMessage) -> bool {
+    m.provider_thread == remote_id(QUOTED_IMAGES_ROW, 0)
+}
+
+fn quoted_images_thread(owner: &str) -> Vec<DemoMessage> {
+    let karim = sender("Karim Mansour");
+    let lina = sender("Lina Haddad");
+    let karim = address(Some(karim.name), karim.email);
+    let lina = address(Some(lina.name), lina.email);
+    let me = address(None, owner);
+    let newest = TODAY - 2 * DAY + 10 * HOUR;
+    let photo = DraftAttachment {
+        name: "image001.jpg".into(),
+        mime_type: "image/jpeg".into(),
+        data: include_bytes!("../files/balcony.jpg").to_vec(),
+        content_id: Some(PHOTO_ID.into()),
+    };
+    let first_id = format!("demo-{}-1@mail.example.com", QUOTED_IMAGES_ROW + 1);
+    let mails = [
+        (
+            Draft {
+                from: Some(karim.clone()),
+                to: vec![lina.clone(), me.clone()],
+                subject: QUOTED_IMAGES.into(),
+                text: "This is the balcony of the venue, as it looks today.".into(),
+                html: Some(QUOTED_IMAGES_FIRST.into()),
+                attachments: vec![photo],
+                ..Draft::default()
+            },
+            newest - REPLY_GAP,
+            first_id.clone(),
+        ),
+        (
+            Draft {
+                from: Some(lina),
+                to: vec![karim, me],
+                subject: format!("Re: {QUOTED_IMAGES}"),
+                text: "Looks great, let us book it.".into(),
+                html: Some(QUOTED_IMAGES_REPLY.into()),
+                in_reply_to: Some(first_id.clone()),
+                references: vec![first_id],
+                ..Draft::default()
+            },
+            newest,
+            format!("demo-{}-2@mail.example.com", QUOTED_IMAGES_ROW + 1),
+        ),
+    ];
+    mails
+        .into_iter()
+        .enumerate()
+        .map(|(n, (draft, date, message_id))| {
+            let raw = hyperbox_mime::build(&draft, date, &message_id).expect("demo mail builds");
+            // The photo is a part of `multipart/related`: its number as the mail names it.
+            let files = hyperbox_mime::parse(&raw, AccountId(0), "", None)
+                .expect("demo mail parses")
+                .0
+                .attachments
+                .into_iter()
+                .filter_map(|file| {
+                    Some((file.part.clone(), hyperbox_mime::part(&raw, &file.part)?))
+                })
+                .collect();
+            DemoMessage {
+                remote_id: remote_id(QUOTED_IMAGES_ROW, n),
+                provider_thread: remote_id(QUOTED_IMAGES_ROW, 0),
+                folders: vec![TRAVEL.into()],
+                flags: Flags {
+                    seen: n == 0,
+                    ..Flags::default()
+                },
+                date,
+                raw,
+                files,
+            }
+        })
+        .collect()
 }
 
 /// The date of row `row`: "09:41" is on the demo day, a weekday is in the week before it.

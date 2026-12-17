@@ -106,8 +106,12 @@ fn build_litehtml() {
     let root = Path::new("third_party/litehtml");
     let gumbo = root.join("src/gumbo");
     let c_files = sorted(&gumbo, "c");
-    cc::Build::new()
-        .files(&c_files)
+    let mut c = cc::Build::new();
+    // MSVC's C library has no `strings.h`: gumbo's own shim stands in for it.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        c.include(gumbo.join("visualc/include"));
+    }
+    c.files(&c_files)
         .include(gumbo.join("include"))
         .include(gumbo.join("include/gumbo"))
         .std("c99")

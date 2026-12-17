@@ -118,6 +118,9 @@ pub struct Worker {
     pub calendar_throttle: AtomicI64,
     /// When each Account last synced (the reply watches, [`crate::replies`]).
     pub(crate) synced: Arc<crate::replies::Synced>,
+    /// The engine's parses of the newest sends: what a send leaves for its server copy
+    /// (`sending.rs`) comes from them, without a second parse of the same Message.
+    pub(crate) previews: Arc<crate::previews::Previews>,
     /// The blocked services (contract v14d), until [`Worker::unblock`]. Kept in memory only:
     /// a new start tries each service once (docs/adr/0006, contract v14d).
     pub blocked: Mutex<HashMap<Service, (Blocked, Option<String>)>>,

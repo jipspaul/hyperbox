@@ -41,6 +41,7 @@ Item {
     AddAccount {
         id: flow
         anchors.fill: parent
+        googleSignIn: true
         onAdded: name => {
             test.addedName = name
             test.addedAt = Date.now()

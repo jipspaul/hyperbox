@@ -13,7 +13,8 @@ import "../../../ui/tests/support/reveal.js" as Scroll
 // schedule the reply, which waits in Scheduled (not in the
 // Outbox, and the quit warning leaves it out); Scheduled lists it with its time, its reader says
 // that Hyperbox sends it when it is open, "Change time" moves it, "Edit" takes it back to a draft
-// and "Send now" sends it. Undo send Off sends at once, with a toast and no countdown.
+// and "Send now" sends it. With Undo send Off the reply goes straight into its card: no pill offers
+// Undo, and the card shows Sending, then Sent.
 Item {
     id: test
     readonly property bool busy: driver.busy
@@ -220,11 +221,11 @@ Item {
                   reply.editor.insert(0, "Right away.")
                   key(Qt.Key_Return, Qt.ControlModifier)
               } },
-            { what: "Undo send Off: a toast with no countdown, and the reply leaves at once",
-              until: () => !compose.replying && toast.visible && toast.message.startsWith("Sending"),
-              then: () => {
-                  check(!toast.countdown && toast.action === "", "no countdown and no Undo, got countdown " + toast.countdown + ", action " + toast.action)
-              } },
+            { what: "Undo send Off: no pill offers Undo; the reply goes into its card, which shows Sending",
+              until: () => !compose.replying && shell.messageStack.outgoingCard(compose.sends.records.filter(r => r.mode === "now").slice(-1)[0]?.outbox ?? -1)?.status === "sending",
+              then: () => check(!(toast.visible && toast.action === "Undo"), "no pill with Undo, got " + toast.message + ", action " + toast.action) },
+            { what: "then the card shows Sent", until: () => shell.messageStack.outgoingCard(compose.sends.records.filter(r => r.mode === "now").slice(-1)[0]?.outbox ?? -1)?.status === "sent",
+              then: () => check(!(toast.visible && toast.action === "Undo"), "still no pill with Undo") },
             { what: "the Outbox empties", until: () => test.outbox.length === 0,
               then: () => {
                   composeFile.setValue("undoSend", 10)

@@ -24,6 +24,8 @@ QtObject {
         open: openAccounts[a.id] === true, new: lookedAt.includes(a.id) ? 0 : a.new ?? 0 }))
     // The Unified Inbox row: the total of the account counts (C4).
     readonly property int newTotal: sidebarAccounts.reduce((n, a) => n + a.new, 0)
+    // The Unified Inbox's unread threads, read or not since you looked: the Dock badge's other count.
+    readonly property int unreadTotal: nav.unified ?? 0
 
     // C2: you look at an account while its Inbox, or the Unified Inbox, is on screen and the
     // window has focus. Its mark moves to now when you start and when you stop looking, and when

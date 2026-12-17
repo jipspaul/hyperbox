@@ -4,8 +4,8 @@
 //! name here, from the running process.
 //!
 //! - A panic: [`capture`] in the panic hook.
-//! - A fatal signal (a segfault or an abort in Qt's C++, a failed Objective-C call): [`install`]
-//!   writes the raw stack in the handler, and the next start reads it with [`read_native`]. The
+//! - A fatal signal (a segfault or an abort in Qt's C++, a failed Objective-C call), or an
+//!   unhandled exception on Windows: [`install`] writes the raw stack in the handler, and the next start reads it with [`read_native`]. The
 //!   modules come from the snapshot that [`save_modules`] writes while the app runs.
 //! - A hang: [`sample`] asks the thread that [`watch_thread`] named for its stack.
 //!
@@ -14,6 +14,11 @@
 mod crumbs;
 mod modules;
 mod names;
+mod report;
+#[cfg(unix)]
+mod signal;
+#[cfg(windows)]
+#[path = "signal_windows.rs"]
 mod signal;
 mod stack;
 mod unwind;

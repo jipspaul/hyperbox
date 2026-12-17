@@ -1,3 +1,8 @@
+// Windows: a release build is a GUI program, so no console window opens beside it. Its
+// standard handles still reach a parent that gave it pipes (an agent's `hyperbox mcp`). A debug
+// build keeps its console, for the log.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QUrl};
 
 const MAIN_QML: &str = "qrc:/qt/qml/Hyperbox/qml/Main.qml";
@@ -105,7 +110,9 @@ fn main() {
         if hyperbox::qml_dev::from_source() {
             hyperbox::qml_dev::load_qml_from_source(engine.as_mut());
         }
+        hyperbox::platform_qml::qobject::hyperbox_app_exit_on_failed_load(engine.as_mut());
         engine.as_mut().load(&QUrl::from(MAIN_QML));
+        platform.prepare_main_window(engine.as_mut());
         if let Some(primary) = &instance {
             primary.watch(engine);
             platform.serve_launches();

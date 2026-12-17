@@ -254,10 +254,11 @@ Item {
         check(undone && !clicked.opened, "the action sends actionClicked and closes the toast")
         clicked.destroy()
         // The countdown: seconds left, and the line only with motion.
+        const seconds = Theme.timing.durationUndoSend / 1000
         const sending = make(`Toast { message: "Sending"; countdown: true }`)
-        check(sending.lifetime === Theme.timing.durationUndoSend && sending.secondsLeft === 10, "undo send lasts duration-undo-send: 10 s left")
+        check(sending.lifetime === Theme.timing.durationUndoSend && sending.secondsLeft === seconds, `undo send lasts duration-undo-send: ${seconds} s left`)
         sending.remaining = 0.55
-        check(sending.secondsLeft === 6, "5.5 s left shows as 6 s, got " + sending.secondsLeft)
+        check(sending.secondsLeft === Math.ceil(0.55 * seconds), "a part of a second left shows as the next whole second, got " + sending.secondsLeft)
         const track = find(sending.contentItem.background, i => i.height === 2 && i.radius === 1)
         check(track && !track.visible, "at motion scale 0 the countdown line is hidden")
         sending.open()
@@ -273,16 +274,16 @@ Item {
         // The label, which changes every second, is hidden from them.
         const undoSend = make(`Toast { countdown: true; message: "Sending in " + secondsLeft + "s"; action: "Undo send" }`)
         undoSend.show()
-        const sentence = "Sending. Undo is available for 10 seconds."
-        const undoLabel = find(undoSend.contentItem, i => i.text === "Sending in 10s")
+        const sentence = `Sending. Undo is available for ${seconds} seconds.`
+        const undoLabel = find(undoSend.contentItem, i => i.text === `Sending in ${seconds}s`)
         check(undoSend.contentItem.Accessible.name === sentence, "a countdown toast says the fixed sentence, got " + undoSend.contentItem.Accessible.name)
         check(undoLabel && undoLabel.Accessible.ignored, "the countdown label is hidden from screen readers")
         undoSend.remaining = 0.55
-        check(undoLabel.text === "Sending in 6s" && undoSend.contentItem.Accessible.name === sentence, "a new second changes the label, not what screen readers hear")
+        check(undoLabel.text === `Sending in ${Math.ceil(0.55 * seconds)}s` && undoSend.contentItem.Accessible.name === sentence, "a new second changes the label, not what screen readers hear")
         undoSend.destroy()
-        const fiveSeconds = make(`Toast { countdown: true; lifetime: 5000 }`)
-        check(fiveSeconds.announce === "Sending. Undo is available for 5 seconds.", "the default sentence follows the lifetime")
-        fiveSeconds.destroy()
+        const eightSeconds = make(`Toast { countdown: true; lifetime: 8000 }`)
+        check(eightSeconds.announce === "Sending. Undo is available for 8 seconds.", "the default sentence follows the lifetime")
+        eightSeconds.destroy()
         check(!find(toasts.plain.contentItem, i => i.text === "Archived").Accessible.ignored, "a toast without a countdown keeps its label for screen readers")
 
         // text-wrap: pretty: banners at many widths beside plain labels with the same width.

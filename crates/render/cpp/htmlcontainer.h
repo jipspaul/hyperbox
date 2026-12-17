@@ -73,7 +73,8 @@ public:
     // The width the document lays out at, and the viewport the media queries see.
     QRectF viewport;
     QSizeF screen;
-    // Remote images may load (`http:`, `https:`). Without this, only `data:` images exist.
+    // Remote images may load (`http:`, `https:`). Without this, only `data:` images and the
+    // mail's own parts (`cid:`) exist.
     bool remoteImages = false;
     // A remote image the page needs and `sources` does not hold (once per URL in a layout).
     std::function<void(const QUrl&)> fetchImage;
@@ -100,6 +101,8 @@ public:
     QString family(const QString& list);
     // The size the image's file gives, read from its header once; invalid when it is no image.
     QSize imageSize(const QString& key);
+    // A `cid:` part the host answered without an image: it draws a placeholder.
+    bool partMissing(const QString& key);
     // Decodes each image the last draw used, at the size it shows at `scale` (device px per
     // page px), never above its own: a 1200 px picture drawn at 600 holds a quarter of the
     // memory. One premultiplied 32-bit format, whatever the file had. An image `decoded` holds

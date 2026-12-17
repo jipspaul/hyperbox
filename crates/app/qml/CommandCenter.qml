@@ -42,8 +42,9 @@ Item {
         }
         return result
     }
-    function open() {
-        Analytics.count("palette", "shortcut")
+    // `via`: the path that opened it (Ctrl K by default), for the usage count.
+    function open(via = "shortcut") {
+        Analytics.count("palette", via)
         for (const source of activeSources) source.prepare?.()
         box.query = ""
         box.open()
@@ -51,7 +52,7 @@ Item {
     }
     function showShortcuts() {
         box.close()
-        activeSources.find(source => source.showShortcuts)?.showShortcuts()
+        activeSources.find(source => source.showShortcuts)?.showShortcuts("palette")
     }
 
     Shortcut { sequence: "Ctrl+K"; enabled: center.keysEnabled && !box.visible; onActivated: center.open() }

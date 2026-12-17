@@ -1,5 +1,6 @@
 import QtQuick
 import Hyperbox
+import Hyperbox.Ui
 import "../../../ui/tests/support"
 
 // Close the real app window and recreate it over the same demo database and Qt settings.
@@ -48,6 +49,7 @@ Item {
                   shell.setOpen(test.account, false)
                   shell.sidebarExpanded = false
                   shell.listPane.paneWidth = 367
+                  shell.sidebarWidth = 304
                   test.restoredWidth = Math.max(test.window.minimumWidth, Math.min(1140, test.window.screen.width))
                   test.window.width = test.restoredWidth
                   test.window.height = 513
@@ -62,6 +64,8 @@ Item {
                   check(shell.scope === test.account && shell.mailbox === "sent", "restore the account's Sent folder")
                   check(!shell.openAccounts[test.account] && !shell.sidebarExpanded, "keep both sidebar choices")
                   check(shell.listPane.paneWidth === 367, "restore the list width")
+                  check(shell.sidebarWidth === 304, "restore the sidebar width")
+                  shell.sidebarWidth = Theme.sidebarWidth
                   check(test.window.width === test.restoredWidth && test.window.height === 513, "restore the window size, got " + test.window.width + "x" + test.window.height
                         + ", expected " + test.restoredWidth + "x513")
                   check(test.window.x === 23 && test.window.y === 31, "restore the position on the test desktop")

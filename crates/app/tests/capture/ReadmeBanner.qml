@@ -121,7 +121,7 @@ Item {
             }
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: "Free and open source. For Linux and macOS."
+                text: "Free and open source. For Linux, macOS and Windows."
                 color: Theme.fgMuted
                 font { family: Theme.fontSans; weight: 400; pixelSize: 20 * banner.u }
                 renderType: Text.QtRendering

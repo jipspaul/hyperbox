@@ -1,6 +1,6 @@
 //! Where Account secrets live: the [`Secrets`] trait and an in-memory store for tests
-//! ([`MemorySecrets`]). The system keyrings are `secret_service.rs` (Linux) and `keychain.rs`
-//! (macOS).
+//! ([`MemorySecrets`]). The system keyrings are `secret_service.rs` (Linux), `keychain.rs`
+//! (macOS) and `credentials.rs` (Windows).
 
 use std::collections::HashMap;
 use std::sync::Mutex;

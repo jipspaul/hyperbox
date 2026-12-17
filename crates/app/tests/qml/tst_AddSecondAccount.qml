@@ -4,7 +4,7 @@ import Hyperbox
 import Hyperbox.Ui
 import "../../../ui/tests/support"
 
-// Enter through Settings in a populated demo. Both discovery and Google sign-in stay offline.
+// Enter through Settings in a populated demo. Discovery stays offline.
 Item {
     id: test
     readonly property bool busy: driver.busy
@@ -57,22 +57,15 @@ Item {
               then: () => click(button(pages, "Add account")) },
             { what: "adding another account offers the chooser", until: () => flow?.settled && flow.step === "welcome",
               then: () => {
-                  check(flow.googleButton.text === "Continue with Google" && flow.googleButton.visible, "Google is offered")
+                  check(flow.googleButton.text === "Continue with Gmail" && flow.googleButton.visible, "Gmail is offered")
                   check(flow.microsoftButton.text === "Continue with Microsoft" && flow.microsoftButton.visible, "Microsoft is offered")
                   check(flow.otherButton.text === "Other provider" && flow.otherButton.visible, "Other provider is offered")
                   click(flow.googleButton)
               } },
-            { what: "the Gmail page: the Google sign-in first", until: () => flow.settled && flow.step === "gmail" && flow.primaryButton.activeFocus,
-              then: () => click(flow.primaryButton) },
-            { what: "the Google sign-in reaches the demo service", until: () => flow.settled && flow.step === "google" && flow.googleError,
-              then: () => {
-                  check(flow.googleError.state === "failed" && flow.googleError.details.includes("demo cannot add accounts"),
-                        "the demo refused sign-in before opening a browser")
-                  click(flow.backButton)
-              } },
-            { what: "cancelling Google returns to the Gmail page", until: () => flow.settled && flow.step === "gmail",
+            { what: "Gmail asks for an app password while the Google sign-in is off",
+              until: () => flow.settled && flow.step === "gmailPassword" && flow.addressField.input.activeFocus,
               then: () => click(flow.backButton) },
-            { what: "cancelling Google returns to the provider choices", until: () => flow.settled && flow.step === "welcome",
+            { what: "Back from the app password returns to the provider choices", until: () => flow.settled && flow.step === "welcome",
               then: () => click(flow.otherButton) },
             { what: "Other provider asks for an address", until: () => flow.settled && flow.step === "address" && flow.addressField.input.activeFocus,
               then: () => {

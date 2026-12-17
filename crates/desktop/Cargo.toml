@@ -1,6 +1,6 @@
 [package]
 name = "hyperbox-desktop"
-description = "What the desktop (Linux or macOS) says about appearance: light or dark, accent, Material palette, reduced motion. No Qt."
+description = "What the desktop (Linux, macOS or Windows) says about appearance: light or dark, accent, Material palette, reduced motion. No Qt."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,13 +11,14 @@ log = "0.4"
 hyperbox-core.workspace = true
 hyperbox-tokens.workspace = true
 serde_json = "1"
-image = { version = "0.25", default-features = false, features = ["png"] }
-tokio = { version = "1", features = ["macros", "rt", "sync"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 
 # The Linux desktop: D-Bus (notifications, the portals, the application interface, the power
 # daemon) and the StatusNotifierItem tray.
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5"
+# The app icon for the tray and the notifications.
+image = { version = "0.25", default-features = false, features = ["png"] }
 ashpd = "0.12"
 futures-util = "0.3"
 ksni = "0.3.7"
@@ -50,3 +51,11 @@ dispatch2 = "0.3"
 [dev-dependencies]
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+
+# Windows: the registry (appearance, version, the app's registrations), the system settings and
+# the power status; toast notifications through WinRT.
+[target.'cfg(windows)'.dependencies]
+# Explorer and the "Open with" chooser start as processes (`windows/open.rs`).
+tokio = { version = "1", features = ["process"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Power", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications"] }

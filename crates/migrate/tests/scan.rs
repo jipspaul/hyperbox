@@ -1,4 +1,7 @@
 //! `scan` on fake homes that hold each app's real file layout (tests/fixtures/<app>).
+//!
+//! Unix only: The scan reads Linux and macOS homes only (docs/adr/0027); its fixtures use Unix links and modes.
+#![cfg(unix)]
 
 use hyperbox_core::contract::model::Security;
 use hyperbox_migrate::{

@@ -51,6 +51,7 @@ Item {
     AddAccount {
         id: flow
         anchors.fill: parent
+        googleSignIn: true
         openUrl: url => test.opened.push(url)
         onAdded: (name, calendars) => {
             test.addedName = name

@@ -33,6 +33,8 @@ Item {
             color: Theme.canvas
             Label { anchors.centerIn: parent; text: "Inbox" }
         }
+        // A part with its own z, as Main's app rail: the snapshot must cover it too.
+        Rectangle { id: rail; z: 1; width: 40; height: parent.height; color: Theme.canvas }
     }
 
     // A window that is not shown yet, as Main.qml's at the first desktop read.
@@ -64,6 +66,7 @@ Item {
     }
     function firstApplied() {
         check(snapshots().length === 1 && first[0].fade.running, "the snapshot fades out over the new colors")
+        check(first[0].z > rail.z, "the snapshot covers every part of the stage, a part with its own z too")
         afterChange = secondApplied
         toggle()
         check(!first[0].fade.running, "a second change during the fade stops the fade first")

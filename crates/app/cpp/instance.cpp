@@ -13,7 +13,9 @@
 #ifdef Q_OS_MACOS
 #include <QtGui/QFileOpenEvent>
 #endif
+#ifndef Q_OS_WIN
 #include <sys/socket.h>
+#endif
 
 // Both entry points run on the GUI thread. QPointer clears when the engine releases its window.
 static QPointer<QWindow> mailWindow;
@@ -82,6 +84,11 @@ void hyperbox_app_watch_launcher(QQmlApplicationEngine &engine, int socket)
 #ifdef Q_OS_MACOS
     qApp->installEventFilter(new LaunchServices(qApp));
 #endif
+#ifdef Q_OS_WIN
+    // Windows has no launcher socket: instance.rs reads the launcher pipe on a thread and calls
+    // hyperbox_app_launch.
+    Q_UNUSED(socket);
+#else
     auto *notifier = new QSocketNotifier(socket, QSocketNotifier::Read, window);
     QObject::connect(notifier, &QSocketNotifier::activated, window, [socket] {
         // "compose\n" (the desktop entry's Compose action) or "mailto\n" and a JSON line (a
@@ -104,6 +111,7 @@ void hyperbox_app_watch_launcher(QQmlApplicationEngine &engine, int socket)
         }
         hyperbox_app_launch(QString::fromUtf8(payload), compose, mailto);
     });
+#endif
 }
 
 // From any thread (D-Bus activation, docs/adr/0009): shows the window on the GUI thread and,

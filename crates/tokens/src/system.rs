@@ -17,7 +17,7 @@ use serde_json::{Map, Value};
 
 use crate::Error;
 use crate::audit::{
-    self, DOT_SEPARATION, DOTS, PICKED, Palette, RULES, STATE_STEPS, STATUS,
+    self, DOT_SEPARATION, DOTS, PICKED, Palette, RULES, SEND_EDGES, SEND_TINT, STATE_STEPS, STATUS,
     STATUS_PAIR_SEPARATION, STATUS_SEPARATION, ThemeColors,
 };
 use crate::color::{Oklch, Vision, contrast, delta_e, over};
@@ -42,7 +42,7 @@ impl Scheme {
         }
     }
 
-    fn base_id(self) -> &'static str {
+    pub(crate) fn base_id(self) -> &'static str {
         match self {
             Scheme::Dark => "dark",
             Scheme::Light => "light",
@@ -79,10 +79,14 @@ enum Role {
     CalendarAccount,
     /// Grounds, lines and text: take the neutral hue.
     Neutral,
+    /// A translucent copy of another token ([`COPIES`]): set from it after every repair.
+    Copy,
 }
 
 fn role(token: &str) -> Role {
-    if ACCENT.contains(&token) {
+    if COPIES.iter().any(|(copy, _)| *copy == token) {
+        Role::Copy
+    } else if ACCENT.contains(&token) {
         Role::Accent
     } else if ["cal-1-", "cal-2-", "cal-3-", "cal-4-"]
         .iter()
@@ -112,6 +116,17 @@ const ACCENT: [&str; 7] = [
     "highlight",
     "cal-today",
     "cal-on-today",
+];
+
+/// Tokens that are another token at an alpha of their own: the send edges, seal and halo show the
+/// accent, and the failed edge and the failed banner's tint show danger.
+const COPIES: [(&str, &str); 6] = [
+    ("send-edge-base", "accent-solid"),
+    SEND_EDGES[0],
+    SEND_EDGES[1],
+    ("send-seal", "accent-solid"),
+    ("send-halo", "accent-solid"),
+    (SEND_TINT, "danger"),
 ];
 
 /// Shadow colors are copies of these tokens (with their own alpha); they follow them.
@@ -166,7 +181,7 @@ pub(crate) fn build(
     let given = |role| match role {
         Role::Accent => desktop.accent.is_some(),
         Role::Neutral | Role::CalendarAccount => desktop.neutral.is_some(),
-        Role::Fixed => false,
+        Role::Fixed | Role::Copy => false,
     };
     let source: ThemeColors = sample
         .keys()
@@ -241,6 +256,7 @@ pub(crate) fn build(
     }
     darken_today(&mut colors)?;
     tune_highlight(&mut colors)?;
+    copy_sources(&mut colors, &base, &BTreeMap::new())?;
 
     let shadow_source = if desktop.neutral.is_some() {
         tokens.shadows(scheme.theme_id())?
@@ -252,6 +268,85 @@ pub(crate) fn build(
         .map(|(name, value)| Ok((name, follow(&value, &source, &colors)?)))
         .collect::<Result<_, Error>>()?;
     Ok(SystemTheme { colors, shadows })
+}
+
+/// Sets each copy to its source's color at the copy's alpha in `designed` (the Dark or Light theme
+/// of the tokens). Then each send edge meets its rule on every card and on the pill, and the failed
+/// banner's tint on every card, each with the least change of alpha: an edge gets less translucent
+/// where it would show below 3:1 (a weak accent, an edited ground), and the tint more translucent
+/// where it would take the banner's text below AAA (an edited text, card or danger). A copy never
+/// fails a send rule, so a palette with no send color set has the audit it has without the send
+/// colors. The tokens in `edited` stay as the person set them.
+pub(crate) fn copy_sources(
+    colors: &mut ThemeColors,
+    designed: &ThemeColors,
+    edited: &BTreeMap<String, String>,
+) -> Result<(), Error> {
+    for (copy, source) in COPIES {
+        if edited.contains_key(copy) {
+            continue;
+        }
+        let alpha = Palette(designed).get(copy)?.alpha;
+        let color = Palette(colors).get(source)?.with_alpha(alpha);
+        colors.insert(copy.to_string(), color.to_string());
+    }
+    for (edge, source) in SEND_EDGES {
+        if edited.contains_key(edge) {
+            continue;
+        }
+        lift(colors, edge, source)?;
+    }
+    if !edited.contains_key(SEND_TINT) {
+        thin(colors)?;
+    }
+    Ok(())
+}
+
+/// Makes the send edge `edge`, which shows `source`, less translucent, in steps of 0.01, the least
+/// that meets its rule on every card and on the pill ([`Palette::edge_fails`]).
+pub(crate) fn lift(colors: &mut ThemeColors, edge: &str, source: &str) -> Result<(), Error> {
+    step_alpha(colors, edge, 0.01, |colors| {
+        Ok(Palette(colors).edge_fails(edge, source)?.is_empty())
+    })
+}
+
+/// Makes the failed banner's tint more translucent, in steps of 0.01, the least that meets its
+/// rule on every card ([`Palette::tint_fails`]).
+pub(crate) fn thin(colors: &mut ThemeColors) -> Result<(), Error> {
+    step_alpha(colors, SEND_TINT, -0.01, |colors| {
+        Ok(Palette(colors).tint_fails()?.is_empty())
+    })
+}
+
+/// Moves the alpha of `token` by `step` (a hundredth, up or down) until `passes`, or until the
+/// alpha is at the end of 0..=1 that it moves to. It starts from the alpha that the palette draws
+/// (`Rgba::to_u8`: clamped, NaN clear), so an alpha made outside 0..=1 (-5, 1e300) cannot stop on
+/// a value that draws nothing or never move: the walk ends within 100 steps.
+fn step_alpha(
+    colors: &mut ThemeColors,
+    token: &str,
+    step: f64,
+    passes: impl Fn(&ThemeColors) -> Result<bool, Error>,
+) -> Result<(), Error> {
+    let stored = Palette(colors).get(token)?;
+    let drawn = if stored.alpha.is_nan() {
+        0.0
+    } else {
+        stored.alpha.clamp(0.0, 1.0)
+    };
+    let mut c = stored.with_alpha(drawn);
+    if c.alpha != stored.alpha {
+        colors.insert(token.to_string(), c.to_string());
+    }
+    let end = if step > 0.0 { 1.0 } else { 0.0 };
+    for _ in 0..100 {
+        if c.alpha == end || passes(colors)? {
+            break;
+        }
+        c = c.with_alpha((((c.alpha + step) * 100.0).round() / 100.0).clamp(0.0, 1.0));
+        colors.insert(token.to_string(), c.to_string());
+    }
+    Ok(())
 }
 
 /// Both System palettes as `Theme.qml` reads them: `{ "system-dark": {…}, "system-light": {…} }`.
@@ -740,6 +835,184 @@ mod tests {
             moved.h
         );
         assert!(audit::audit(&theme.colors).unwrap().is_empty());
+    }
+
+    /// Every palette the engine makes shows each send color as a copy of its source, never more
+    /// translucent than designed, with its send edges at 3:1 on every card and on the pill, and
+    /// the failed banner's text at AAA on every card: the designed themes as they are, the
+    /// engine's palettes with a less translucent edge where the accent needs it, and a palette
+    /// with an edited accent. The audit asks less only on a ground that a theme sets; the engine's
+    /// own grounds meet the full rule.
+    #[test]
+    fn send_edges_pass_the_audit() {
+        use crate::audit::{AAA, CARDS, EDGE_GROUNDS, NON_TEXT, TINT_TEXT};
+        use crate::stock;
+        use crate::theme::{Seed, make};
+
+        let tokens = tokens();
+        // Checks the send colors of `colors`; gives how many are less translucent than designed.
+        let check = |what: &str, scheme: Scheme, colors: &ThemeColors| {
+            let designed = tokens.colors(scheme.base_id()).unwrap();
+            let p = Palette(colors);
+            let mut lifted = 0;
+            for (copy, source) in COPIES {
+                let (c, s) = (p.get(copy).unwrap(), p.get(source).unwrap());
+                let alpha = Palette(&designed).get(copy).unwrap().alpha;
+                assert_eq!(
+                    c.with_alpha(1.0).to_string(),
+                    s.with_alpha(1.0).to_string(),
+                    "{what}: {copy} shows {source}"
+                );
+                assert!(c.alpha >= alpha, "{what}: {copy} below its alpha {alpha}");
+                lifted += usize::from(c.alpha > alpha);
+            }
+            for (edge, _) in SEND_EDGES {
+                let worst = p.worst_over(edge, &EDGE_GROUNDS).unwrap();
+                assert!(
+                    worst >= NON_TEXT,
+                    "{what}: {edge} at {worst:.2} on its grounds"
+                );
+            }
+            let text = p.worst_on(&TINT_TEXT, SEND_TINT, &CARDS).unwrap();
+            assert!(text >= AAA, "{what}: the failed banner's text at {text:.2}");
+            lifted
+        };
+        for scheme in Scheme::ALL {
+            for id in [scheme.base_id(), scheme.theme_id()] {
+                let lifted = check(id, scheme, &tokens.colors(id).unwrap());
+                assert_eq!(lifted, 0, "{id} keeps the designed alphas");
+            }
+        }
+        let mut lifted = 0;
+        for scheme in Scheme::ALL {
+            for hue in (0..360).step_by(45) {
+                for ground in [0.16, 0.3, 0.92, 0.99] {
+                    let seed = Seed {
+                        accent: Some(Oklch::new(0.6, 0.15, f64::from(hue))),
+                        neutral: Some(Oklch::new(ground, 0.03, f64::from(hue))),
+                        tokens: BTreeMap::new(),
+                    };
+                    let made = make(&tokens, scheme, &seed).unwrap();
+                    let what = format!("{scheme:?} hue {hue} ground {ground}");
+                    lifted += check(&what, scheme, &made.colors);
+                }
+            }
+            for s in &stock::ALL {
+                let made = make(&tokens, scheme, &s.theme().unwrap().seed(scheme)).unwrap();
+                lifted += check(&format!("{} {scheme:?}", s.id), scheme, &made.colors);
+            }
+        }
+        assert!(lifted > 0, "no palette needed a less translucent send edge");
+
+        let mut seed = Seed::default();
+        seed.tokens
+            .insert("accent-solid".into(), "oklch(0.6500 0.1500 150.0)".into());
+        let made = make(&tokens, Scheme::Dark, &seed).unwrap();
+        check("an edited accent", Scheme::Dark, &made.colors);
+        assert_eq!(made.colors["send-seal"], "oklch(0.6500 0.1500 150.0 / 0.6)");
+    }
+
+    /// The send colors change no theme's audit. A theme file can set every color that the send
+    /// rules read (the cards, the pill's ground, the banner's text, the sources), also the island
+    /// cards, which no other rule reads and the editor does not show. For each such edit, alone
+    /// across its whole range and several together, the copies meet every send rule, each the
+    /// least change of alpha away from its designed alpha, and every other color is as the edits
+    /// made it.
+    #[test]
+    fn a_copy_never_fails_a_send_rule() {
+        use crate::audit::{EDGE_GROUNDS, TINT_TEXT};
+        use crate::theme::{Seed, derive, make};
+
+        let tokens = tokens();
+        // A dark island card lighter than designed: the failed banner's text keeps AAA on it only
+        // under a thinner tint.
+        let island = Seed {
+            tokens: BTreeMap::from([("island-card".into(), "oklch(0.3600 0 0)".into())]),
+            ..Seed::default()
+        };
+        let made = make(&tokens, Scheme::Dark, &island).unwrap();
+        assert!(made.fails.is_empty(), "{:?}", made.fails);
+        let tint = Palette(&made.colors).get(SEND_TINT).unwrap().alpha;
+        assert!(tint < 0.1, "the tint stays at {tint}");
+
+        let read: Vec<&str> = EDGE_GROUNDS
+            .into_iter()
+            .chain(TINT_TEXT)
+            .chain(SEND_EDGES.map(|(_, source)| source))
+            .collect();
+        let mut edits: Vec<BTreeMap<String, String>> = Vec::new();
+        for token in &read {
+            for step in 0..=20 {
+                for (c, h) in [(0.0, 0.0), (0.12, 30.0), (0.12, 270.0)] {
+                    let color = Oklch::new(f64::from(step) / 20.0, c, h).into_gamut();
+                    edits.push(BTreeMap::from([(token.to_string(), color.to_string())]));
+                }
+            }
+        }
+        // Several edits together, from a fixed xorshift sequence.
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1_u64 << 53) as f64
+        };
+        for _ in 0..300 {
+            let mut set = BTreeMap::new();
+            for token in &read {
+                if next() < 0.5 {
+                    let color = Oklch::new(next(), next() * 0.3, next() * 360.0).into_gamut();
+                    set.insert(token.to_string(), color.to_string());
+                }
+            }
+            edits.push(set);
+        }
+
+        for scheme in Scheme::ALL {
+            let designed = tokens.colors(scheme.base_id()).unwrap();
+            let plain = derive(&tokens, scheme, &Seed::default()).unwrap().colors;
+            for set in &edits {
+                let seed = Seed {
+                    tokens: set.clone(),
+                    ..Seed::default()
+                };
+                let made = make(&tokens, scheme, &seed).unwrap();
+                let what = format!("{scheme:?} {set:?}");
+                let p = Palette(&made.colors);
+                let none: Vec<String> = Vec::new();
+                for (edge, source) in SEND_EDGES {
+                    assert_eq!(p.edge_fails(edge, source).unwrap(), none, "{what}");
+                }
+                assert_eq!(p.tint_fails().unwrap(), none, "{what}");
+                for (token, value) in &made.colors {
+                    if COPIES.iter().all(|(copy, _)| copy != token) {
+                        let edited = set.get(token).unwrap_or(&plain[token]);
+                        assert_eq!(value, edited, "{what}: {token}");
+                    }
+                }
+                // One step back toward the designed alpha fails again.
+                let back = |token: &str, step: f64| {
+                    let c = p.get(token).unwrap();
+                    let mut colors = made.colors.clone();
+                    colors.insert(token.into(), c.with_alpha(c.alpha + step).to_string());
+                    colors
+                };
+                for (edge, source) in SEND_EDGES {
+                    let alpha = p.get(edge).unwrap().alpha;
+                    if alpha > Palette(&designed).get(edge).unwrap().alpha {
+                        let fainter = back(edge, -0.01);
+                        let fails = Palette(&fainter).edge_fails(edge, source).unwrap();
+                        assert_ne!(fails, none, "{what}: {edge} at {alpha} is not the least");
+                    }
+                }
+                let alpha = p.get(SEND_TINT).unwrap().alpha;
+                if alpha < Palette(&designed).get(SEND_TINT).unwrap().alpha {
+                    let stronger = back(SEND_TINT, 0.01);
+                    let fails = Palette(&stronger).tint_fails().unwrap();
+                    assert_ne!(fails, none, "{what}: the tint at {alpha} is not the least");
+                }
+            }
+        }
     }
 
     #[test]

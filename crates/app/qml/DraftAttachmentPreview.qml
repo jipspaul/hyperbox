@@ -165,13 +165,13 @@ AttachmentPreview {
     AttachmentFiles {
         id: desktop
         onLocalInspected: (url, json) => {
-            if (String(root.localSource) === String(url)) root.inspection = json ? JSON.parse(json) : {damaged: true}
+            if (root.urlKey(root.localSource) === root.urlKey(url)) root.inspection = json ? JSON.parse(json) : {damaged: true}
         }
         onTextRead: (url, text, cut) => {
-            if (root.visible) root.texts = Object.assign({}, root.texts, {[String(url)]: {text, cut}})
+            if (root.visible) root.texts = Object.assign({}, root.texts, {[root.urlKey(url)]: {text, cut}})
         }
         onMailRead: (url, json) => {
-            if (root.visible) root.mails = Object.assign({}, root.mails, {[String(url)]: json ? JSON.parse(json) : null})
+            if (root.visible) root.mails = Object.assign({}, root.mails, {[root.urlKey(url)]: json ? JSON.parse(json) : null})
         }
         onSaved: (message, name, file) => {
             const k = targetFile.writes[String(file)]

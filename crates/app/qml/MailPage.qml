@@ -19,8 +19,7 @@ MailDocument {
     // The page's last known height, 0 when not known yet: the item's height until the page is
     // laid out, so the card opens at its final size.
     property real knownHeight: 0
-    // A page always lays out: nothing can fail, as a web view's load could.
-    readonly property bool failed: false
+    // `failed` (MailDocument): litehtml made no document; HtmlBody then shows the mail's text.
 
     // `menu`: the page's part of the menu, { text: the selection, link: the link under the
     // pointer, selectAll() }.

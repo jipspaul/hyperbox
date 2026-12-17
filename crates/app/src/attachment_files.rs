@@ -182,9 +182,7 @@ pub mod qobject {
 }
 
 use std::collections::{HashMap, HashSet};
-use std::fs::OpenOptions;
 use std::io::{Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -769,11 +767,10 @@ fn mail_view(path: &Path, raw: &[u8]) -> Option<MailView> {
         .filter_map(|(n, a)| {
             let at = private_dir(&inner, &n.to_string()).ok()?;
             let file = at.join(safe_name(&a.name));
-            let mut out = OpenOptions::new()
+            let mut out = hyperbox_core::private_fs::file_options()
                 .write(true)
                 .create(true)
                 .truncate(true)
-                .mode(0o600)
                 .open(&file)
                 .ok()?;
             out.write_all(&a.data).ok()?;
@@ -814,10 +811,9 @@ pub(crate) fn save_in_folder(source: &Path, dir: &Path, name: &str) -> std::io::
     let mut source = std::fs::File::open(source)?;
     loop {
         let target = free_name(dir, name);
-        let output = OpenOptions::new()
+        let output = hyperbox_core::private_fs::file_options()
             .write(true)
             .create_new(true)
-            .mode(0o600)
             .open(&target);
         match output {
             Ok(mut output) => {
@@ -870,12 +866,11 @@ pub fn clear_opened_files() {
 }
 
 fn clear_dir(root: &Path) {
-    use std::os::unix::fs::PermissionsExt;
     let Ok(meta) = std::fs::symlink_metadata(root) else {
         return;
     };
     if meta.is_dir()
-        && meta.permissions().mode() & 0o077 == 0
+        && hyperbox_core::private_fs::owner_only(&meta)
         && let Err(e) = std::fs::remove_dir_all(root)
     {
         log::warn!("the opened attachments were not cleared: {e}");
