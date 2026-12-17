@@ -6,6 +6,7 @@
 //! | --- | --- |
 //! | `loading` | never answers: the list stays in its first load |
 //! | `slow` | answers after [`SLOW`]: the first load, then the mail |
+//! | `refresh-slow` | the mail at once; each later sync round takes [`SLOW_REFRESH`] |
 //! | `offline` | fails with `Offline` (no network) |
 //! | `busy` | fails once with `Server` and a 60 s `retry_after` (Gmail's quota answer); the next try ("Retry", or after the wait) gets the mail |
 //! | `paged` | answers after [`SLOW`] with its first [`PAGED`] Messages (of ten copies of the demo mail), then never again: a first sync that has filled the list and goes on |
@@ -46,6 +47,9 @@ use hyperbox_imap::{ImapSettings, Security, Server};
 /// skeleton shows and then hands over to the rows.
 pub const SLOW: Duration = Duration::from_millis(1500);
 
+/// How long one sync round takes after the initial load in `refresh-slow`.
+pub const SLOW_REFRESH: Duration = Duration::from_secs(3);
+
 /// How long one attachment takes in `slow-files`, in 40 steps.
 pub const SLOW_FILE: Duration = Duration::from_secs(4);
 
@@ -60,6 +64,7 @@ pub const SLOW_SEND: Duration = Duration::from_secs(3);
 pub enum Stage {
     Loading,
     Slow,
+    RefreshSlow,
     Offline,
     Busy,
     Paged,
@@ -311,6 +316,7 @@ impl Stage {
         match value {
             "loading" => Some(Stage::Loading),
             "slow" => Some(Stage::Slow),
+            "refresh-slow" => Some(Stage::RefreshSlow),
             "offline" => Some(Stage::Offline),
             "busy" => Some(Stage::Busy),
             "paged" => Some(Stage::Paged),
@@ -526,6 +532,7 @@ impl MailSource for Staged {
                     std::future::pending::<()>().await
                 }
                 Stage::Slow if since.is_none() => tokio::time::sleep(SLOW).await,
+                Stage::RefreshSlow if since.is_some() => tokio::time::sleep(SLOW_REFRESH).await,
                 Stage::Offline => return Err(Error::Offline("demo: no network".into())),
                 Stage::Busy if !self.waited.swap(true, Ordering::SeqCst) => {
                     return Err(Error::Server {
@@ -539,6 +546,7 @@ impl MailSource for Staged {
                     return self.demo.sync(None, limit.min(PAGED)).await;
                 }
                 Stage::Slow
+                | Stage::RefreshSlow
                 | Stage::Busy
                 | Stage::Empty
                 | Stage::Search

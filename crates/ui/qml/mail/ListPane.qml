@@ -349,13 +349,50 @@ T.Control {
                     }
                     Item { Layout.fillWidth: true }
                     IconButton {
+                        id: refreshButton
                         objectName: "refreshMailButton"
                         visible: root.refreshAvailable
                         enabled: !root.refreshing
                         size: "sm"
                         icon.name: "refresh"
                         text: root.refreshing ? qsTr("Syncing…") : qsTr("Check for new mail")
-                        onClicked: root.refreshClicked()
+                        tooltip: root.refreshing ? qsTr("Syncing…") : ""
+                        property bool turning: false
+                        readonly property bool motionAllowed: visible && Theme.motionScale > 0
+                        readonly property bool syncing: root.refreshing
+                        function startTurn() {
+                            if (motionAllowed) turning = true
+                        }
+                        onSyncingChanged: if (syncing) startTurn()
+                        onMotionAllowedChanged: {
+                            if (!motionAllowed) turning = false
+                            else if (syncing) startTurn()
+                        }
+                        onClicked: {
+                            startTurn()
+                            root.refreshClicked()
+                        }
+                        contentItem: Item {
+                            Icon {
+                                id: refreshIcon
+                                objectName: "refreshMailIcon"
+                                anchors.centerIn: parent
+                                name: refreshButton.icon.name
+                                size: refreshButton.iconSize
+                                color: refreshButton.foreground
+                                // A finite turn finishes even if sync ends before the next frame.
+                                NumberAnimation on rotation {
+                                    running: refreshButton.visible && Theme.motionScale > 0 && refreshButton.turning
+                                    from: 0
+                                    to: 360
+                                    duration: Theme.duration.spin
+                                    onFinished: {
+                                        refreshButton.turning = false
+                                        if (root.refreshing) refreshButton.startTurn()
+                                    }
+                                }
+                            }
+                        }
                     }
                     IconButton {
                         id: selectionButton
