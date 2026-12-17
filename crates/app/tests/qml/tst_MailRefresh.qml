@@ -45,7 +45,7 @@ Item {
         timeout: 5000
         onBusyChanged: if (!busy) Theme.motionScale = 0
         steps: [
-            { what: "demo accounts are synced", until: () => shell.thread !== null
+            { what: "demo accounts are synced", layout: false, until: () => shell.thread !== null
                     && test.find(shell, "refreshMailButton")?.enabled,
               then: () => {
                   Theme.motionScale = 1
@@ -124,7 +124,7 @@ Item {
                   test.angle = test.glyph.rotation
                   test.sampled = Date.now()
               } },
-            { what: "reduced motion remains static during sync", until: () => Date.now() - test.sampled > 150,
+            { what: "reduced motion remains static during sync", layout: false, until: () => Date.now() - test.sampled > 150,
               then: () => {
                   test.check(!test.button.turning && test.glyph.rotation === test.angle, "reduced motion does not turn")
                   test.check(!test.button.enabled && test.button.tooltip === "Syncing…", "static sync still has feedback")
@@ -149,6 +149,8 @@ Item {
                   probe.refreshAvailable = false
                   test.check(!test.button.visible && !test.button.turning, "no accounts hides and stops the control")
                   Theme.motionScale = 0
+                  probe.visible = false
+                  shell.visible = true
               } }
         ]
     }

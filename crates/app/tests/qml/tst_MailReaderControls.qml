@@ -68,6 +68,8 @@ Item {
                   const refresh = test.find(shell, "refreshMailButton")
                   test.check(refresh !== null && refresh.visible, "refresh button is visible")
                   if (refresh && refresh.enabled) input.mouseClick(refresh)
+                  input.mouseMove(test, test.width / 2, test.height - 10)
+                  shell.listPane.listView.forceActiveFocus()
               } }
         ]
     }
