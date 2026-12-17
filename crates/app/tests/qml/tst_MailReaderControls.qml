@@ -33,6 +33,17 @@ Item {
         id: driver
         timeout: 15000
         steps: [
+            { what: "selected mail is open", until: () => shell.thread !== null && shell.readerPane.visible
+                    && shell.listPane.listView.currentItem !== null,
+              then: () => {
+                  input.mouseClick(shell.listPane.listView.currentItem)
+                  test.check(shell.readerClosed && !shell.readerPane.visible, "clicking the selected mail closes its reader")
+              } },
+            { what: "list fills closed reader", until: () => shell.readerClosed && shell.listPane.width > 1000,
+              then: () => {
+                  input.mouseClick(shell.listPane.listView.currentItem)
+                  test.check(!shell.readerClosed, "clicking the same mail again reopens its reader")
+              } },
             { what: "demo mail opens", until: () => shell.thread !== null && shell.messages.length > 0
                     && test.find(shell, "maximizeReaderButton") !== null,
               then: () => {

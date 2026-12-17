@@ -1674,6 +1674,8 @@ AppFrame {
     }
     ListPane {
         id: list
+        closeCurrentOnClick: !root.readerClosed && root.currentThread >= 0 && root.readerOnScreen
+        onCurrentThreadCloseRequested: root.closeReader()
         refreshAvailable: root.accounts.length > 0
         refreshing: status.syncStates.some(a => a.state === "syncing")
         onRefreshClicked: MailService.retry()
