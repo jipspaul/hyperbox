@@ -21,7 +21,12 @@ export interface Stack {
 export const MAX_FRAMES = 64;
 export const MAX_IMAGES = 32;
 export const MAX_RECENT = 10;
-const SIGNALS = ["SIGSEGV", "SIGBUS", "SIGILL", "SIGFPE", "SIGABRT", "SIGTRAP"];
+// The Unix signals, and the Windows exceptions that crates/crash/src/signal_windows.rs names.
+const SIGNALS = [
+  "SIGSEGV", "SIGBUS", "SIGILL", "SIGFPE", "SIGABRT", "SIGTRAP",
+  "EXCEPTION_ACCESS_VIOLATION", "EXCEPTION_IN_PAGE_ERROR", "EXCEPTION_ILLEGAL_INSTRUCTION", "EXCEPTION_PRIV_INSTRUCTION",
+  "EXCEPTION_INT_DIVIDE_BY_ZERO", "EXCEPTION_STACK_OVERFLOW", "EXCEPTION_BREAKPOINT", "STATUS_STACK_BUFFER_OVERRUN",
+];
 /** The release binary: its frames are Hyperbox's own code. */
 const APP_FILES = ["hyperbox"];
 

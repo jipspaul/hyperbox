@@ -73,6 +73,14 @@ impl Platform for Linux {
         "AppImage"
     }
 
+    fn analytics_os(&self) -> hyperbox_analytics::Os {
+        hyperbox_analytics::Os::Linux
+    }
+
+    fn analytics_install(&self) -> hyperbox_analytics::Install {
+        hyperbox_analytics::Install::AppImage
+    }
+
     /// This AppImage, else this binary. `$APPIMAGE` alone is not enough: a Hyperbox started from
     /// another AppImage's terminal inherits that one's (`AppImage::from_env` checks).
     fn executable(&self) -> String {

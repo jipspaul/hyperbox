@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# The macOS release build, for the architecture of this Mac (arm64 on Apple silicon): one cargo
-# build, one app bundle, and from that bundle (docs/adr/0017):
+# The macOS release build for one architecture: HYPERBOX_MAC_ARCH (arm64 or x86_64), by default
+# this Mac's. One cargo build, one app bundle, and from that bundle (docs/adr/0017):
 #   dist/macos/Hyperbox-<version>-macos-<arch>.dmg
 #                                             the disk image people download: Hyperbox.app and a
 #                                             link to Applications on the brand background
 #   dist/macos/Hyperbox-*-macos-<arch>-full.nupkg, releases.macos-<arch>.json, assets.macos-<arch>.json
 #                                             the app's own updates (Velopack), as on Linux
-# Needs: Rust, Qt 6 (QMAKE names its qmake, else qmake6 on PATH), Homebrew's
-# icu4c, vpk (dotnet tool install -g vpk --version 1.3.39-g8d2844f) and dmgbuild (pip install dmgbuild).
+# Needs: Rust with the architecture's target, Qt 6 (QMAKE names its qmake, else qmake6 on PATH;
+# Qt's macOS builds hold both architectures), ICU (Homebrew's icu4c for this Mac's architecture;
+# for x86_64 on Apple silicon, icu.sh builds it under Rosetta), vpk (dotnet tool install -g vpk --version 1.3.39-g8d2844f) and dmgbuild (pip install dmgbuild).
 # Signing: APPLE_SIGN_IDENTITY names a code signing identity in the keychain (its SHA-1 hash or
 # its name): Hyperbox's self-signed certificate, or a "Developer ID Application" certificate. With
 # a Developer ID, APPLE_NOTARY_PROFILE names a notarytool keychain profile, and the DMG is signed
@@ -19,9 +20,14 @@ cd "$(dirname "$0")/../.."
 
 version=${HYPERBOX_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)}
 export HYPERBOX_VERSION=$version
-arch=$(uname -m)
+arch=${HYPERBOX_MAC_ARCH:-$(uname -m)}
+case $arch in
+  arm64) triple=aarch64-apple-darwin ;;
+  x86_64) triple=x86_64-apple-darwin ;;
+  *) echo "HYPERBOX_MAC_ARCH is arm64 or x86_64, not $arch" >&2; exit 1 ;;
+esac
 out=${OUT:-dist/macos}
-target=${CARGO_TARGET_DIR:-target}
+target=${CARGO_TARGET_DIR:-target}/$triple
 channel="macos-$arch"
 identity=${APPLE_SIGN_IDENTITY:-}
 notary=${APPLE_NOTARY_PROFILE:-}
@@ -38,7 +44,13 @@ export CARGO_BUILD_RUSTC_WRAPPER=${CARGO_BUILD_RUSTC_WRAPPER:-}
 # The line tables go to a dSYM beside the binary, for the release workflow's symbol upload
 # (docs/adr/0026); the app's binary keeps none. Its UUID ties a crash's frames to it.
 export CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed
-cargo build --release --locked -p hyperbox --bin hyperbox
+# Homebrew's icu4c is this Mac's architecture only, and Homebrew has no Intel bottles: another
+# architecture gets its own ICU build (crates/ui/build.rs reads ICU_ROOT).
+if [ "$arch" != "$(uname -m)" ] && [ -z "${ICU_ROOT:-}" ]; then
+  export ICU_ROOT="$HOME/hyperbox-icu/79.1-$arch"
+  packaging/macos/icu.sh "$arch" "$ICU_ROOT"
+fi
+cargo build --release --locked --target "$triple" -p hyperbox --bin hyperbox
 # Beside the release folder, whose files all go to the release.
 rm -rf dist/symbols
 mkdir -p dist/symbols

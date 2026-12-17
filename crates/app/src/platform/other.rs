@@ -14,4 +14,13 @@ impl Platform for QtDefaults {
     fn install_label(&self) -> &'static str {
         "self-updating app"
     }
+
+    /// Usage data has no name for these systems: they count with Linux, the nearest.
+    fn analytics_os(&self) -> hyperbox_analytics::Os {
+        hyperbox_analytics::Os::Linux
+    }
+
+    fn analytics_install(&self) -> hyperbox_analytics::Install {
+        hyperbox_analytics::Install::Source
+    }
 }

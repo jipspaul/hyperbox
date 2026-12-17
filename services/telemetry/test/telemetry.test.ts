@@ -94,7 +94,7 @@ test("an event's run becomes its PostHog session; a run that is not a UUID v7 is
 test("an unknown event, an unknown property and a wrong value are dropped", () => {
   const out = check({
     id: ID,
-    common: { version: "0.3.1", os: "windows", email: "a@example.com" },
+    common: { version: "0.3.1", os: "haiku", email: "a@example.com" },
     events: [
       { event: "secret", at: NOW, props: {} },
       { event: "$identify", at: NOW, props: {} },
@@ -316,6 +316,15 @@ test("a crash with a stack goes to error tracking as raw frames and debug images
   assert.equal(p.$exception_level, "fatal");
   assert.deepEqual(p.recent_events, STACK.recent);
   assert.equal(JSON.stringify(calls[0].body).includes("dropped"), false);
+});
+
+test("a Windows crash keeps its exception's name", () => {
+  // A Windows module has no ID yet (crates/crash), so its frames come with no image.
+  const stack = { ...STACK, signal: "EXCEPTION_ACCESS_VIOLATION", images: [], frames: [{ addr: "0x7ff6a1b21234" }] };
+  const crash = exception("app.crashed", { ran_s: 1, screen: "mail", stack })!;
+  assert.equal((crash.$exception_list as any)[0].type, "EXCEPTION_ACCESS_VIOLATION");
+  const out = check({ id: ID, common: { ...good.common, os: "windows", install: "setup" }, events: [{ event: "app.crashed", at: NOW, props: { ran_s: 1, stack } }] }, NOW)!;
+  assert.equal(out.events[0].props.stack.signal, "EXCEPTION_ACCESS_VIOLATION");
 });
 
 test("a hang, a worker panic and a logged error reach error tracking", () => {

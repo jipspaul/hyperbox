@@ -75,6 +75,7 @@ fn account_info(a: &Account) -> Value {
         "calendar": a.calendar.is_some(),
         "help": { "settings": help.settings, "plans": help.plans },
         "syncWindow": SyncWindow::of(a).text(),
+        "unified": crate::mailbox::in_unified(a),
         "addresses": sender::view(a),
     })
 }

@@ -639,6 +639,16 @@ impl Service {
         self.save_accounts(vec![account]).await
     }
 
+    /// Saves whether the Account's mail is in the unified mailboxes (`mailbox::in_unified`).
+    pub async fn set_account_unified(&self, id: AccountId, on: bool) -> Result<()> {
+        let _changing = self.account_changes.lock().await;
+        let mut account = self
+            .account(id)
+            .ok_or_else(|| Error::NotFound("This account is removed.".into()))?;
+        account.settings = crate::mailbox::with_unified(&account.settings, on);
+        self.save_accounts(vec![account]).await
+    }
+
     /// Saves the sync window of every Account. A running loop keeps its window until Hyperbox
     /// starts again. Stops at the first error.
     pub async fn set_sync_window(&self, window: SyncWindow) -> Result<()> {

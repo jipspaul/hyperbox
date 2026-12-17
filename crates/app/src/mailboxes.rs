@@ -3,9 +3,11 @@
 //! and again after the engine changes the store (at most a few times a second during a sync).
 //!
 //! `json`: `{ unified, drafts, outbox: { count, failed, scheduled }, accounts: [{ id, name, tone,
-//! address, unread, new, rows: [{ key, folder, label, icon, depth, count }] }] }`. `unified` is the
-//! Unified Inbox's unread count, `drafts` its local and distinct server drafts, `unread` an Account's Inbox
-//! unread count. A row's `count` is -1 when the row shows no count (`mailbox::Counted::None`).
+//! address, unread, new, unified, rows: [{ key, folder, label, icon, depth, count }] }] }`. The
+//! top `unified` is the Unified Inbox's unread count, `drafts` its local and distinct server drafts,
+//! both without the Accounts that are out of the unified mailboxes (an Account's `unified` is
+//! false). `unread` is an Account's Inbox unread count. A row's `count` is -1 when the row shows no
+//! count (`mailbox::Counted::None`).
 //!
 //! `new` is the sidebar's count (notifications.md "Counts", C1 and C3): Inbox threads with an
 //! unread Message from people that arrived since the person last looked at that Inbox. The marks
@@ -155,12 +157,18 @@ fn read(
             "address": account.address,
             "unread": inbox,
             "new": new,
+            "unified": mailbox::in_unified(account),
             "rows": rows,
         }));
     }
     Ok(json!({
-        "unified": unread(&mailbox::query(&Mailbox::Inbox, None, &[]))?,
-        "drafts": accounts.iter().filter_map(|a| drafts.get(&a.id)).copied().sum::<u32>(),
+        "unified": unread(&mailbox::unified_query(&Mailbox::Inbox, accounts))?,
+        "drafts": accounts
+            .iter()
+            .filter(|a| mailbox::in_unified(a))
+            .filter_map(|a| drafts.get(&a.id))
+            .copied()
+            .sum::<u32>(),
         "accounts": list,
     }))
 }

@@ -5,6 +5,7 @@
 use hyperbox_core::contract::model::{Account, AccountId, Folder, FolderRole};
 use hyperbox_core::contract::query::{Clause, FolderRef, Query, Term};
 use serde::Serialize;
+use serde_json::Value;
 
 /// A mailbox the list can show, in one Account or in all of them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -89,6 +90,44 @@ pub fn query(mailbox: &Mailbox, account: Option<AccountId>, folders: &[Folder]) 
     }
     Query { clauses }
 }
+
+/// What `mailbox` lists over all Accounts: [`query`] without the Accounts that are out of the
+/// unified mailboxes ([`in_unified`]).
+pub fn unified_query(mailbox: &Mailbox, accounts: &[Account]) -> Query {
+    let mut query = self::query(mailbox, None, &[]);
+    query.clauses.extend(
+        accounts
+            .iter()
+            .filter(|a| !in_unified(a))
+            .map(|a| clause(true, Term::Account(a.id))),
+    );
+    query
+}
+
+/// Whether the Account's mail is in the unified mailboxes, their counts, the badge and the
+/// new-mail notifications (Settings › the account › "Show in Unified Inbox"). On unless the
+/// person turned it off.
+pub fn in_unified(account: &Account) -> bool {
+    account.settings[UNIFIED] != Value::Bool(false)
+}
+
+/// The Account's settings with its [`in_unified`] choice.
+pub fn with_unified(settings: &Value, on: bool) -> Value {
+    let mut settings = settings.clone();
+    if !settings.is_object() {
+        settings = Value::Object(Default::default());
+    }
+    if let Some(map) = settings.as_object_mut() {
+        if on {
+            map.remove(UNIFIED);
+        } else {
+            map.insert(UNIFIED.into(), Value::Bool(false));
+        }
+    }
+    settings
+}
+
+const UNIFIED: &str = "unified";
 
 /// How a sidebar row counts its mail (reading.md "Mailboxes"): unread for the Inbox and the
 /// user's Folders, every thread for Drafts, nothing for the rest and for Gmail categories.
@@ -233,6 +272,33 @@ mod tests {
             Some(Mailbox::Folder("Travel".into()))
         );
         assert_eq!(Mailbox::parse("outbox", ""), None);
+    }
+
+    #[test]
+    fn unified_mailboxes_leave_out_the_accounts_turned_off() {
+        let mut accounts = hyperbox_demo::demo_accounts();
+        accounts[0].settings = serde_json::json!({ "sync_days": 30 });
+        assert!(accounts.iter().all(in_unified), "on by default");
+        assert_eq!(
+            unified_query(&Mailbox::Starred, &accounts),
+            query(&Mailbox::Starred, None, &[])
+        );
+
+        accounts[1].settings = with_unified(&accounts[1].settings, false);
+        accounts[0].settings = with_unified(&accounts[0].settings, false);
+        assert!(!in_unified(&accounts[0]) && !in_unified(&accounts[1]));
+        assert_eq!(accounts[0].settings["sync_days"], 30, "other settings stay");
+        let q = unified_query(&Mailbox::Inbox, &accounts);
+        assert_eq!(
+            q.clauses[1..],
+            [
+                clause(true, Term::Account(accounts[0].id)),
+                clause(true, Term::Account(accounts[1].id))
+            ]
+        );
+
+        accounts[0].settings = with_unified(&accounts[0].settings, true);
+        assert_eq!(accounts[0].settings, serde_json::json!({ "sync_days": 30 }));
     }
 
     #[test]

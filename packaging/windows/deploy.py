@@ -4,9 +4,12 @@
 windeployqt is a Windows program. This copies the same parts: the Qt DLLs that the binary and
 every plugin need (found through their import tables with llvm-readobj), the platform and image
 plugins, and the QML modules the app imports. Debug builds of Qt's DLLs and the PDB files stay
-out. A `qt.conf` tells Qt where the plugins and the QML modules are.
+out. A `qt.conf` tells Qt where the plugins and the QML modules are. With a runtime folder
+(vc-runtime.py), the Microsoft C++ runtime DLLs that the folder needs go in too, so the portable
+zip starts on a PC that does not have the runtime installed.
 
 Usage: deploy.py <hyperbox.exe> <Qt for Windows, e.g. ~/qt-win/msvc2022_64> <out folder>
+                 [<runtime folder, e.g. ~/qt-win/vc-runtime>]
 """
 
 import re
@@ -34,7 +37,7 @@ SKIP = [
     "plugins/multimedia/ffmpegmediaplugin.dll",
 ]
 # DLLs that Qt loads at run time with no import: the software OpenGL fallback and the shader
-# compiler of the Direct3D backend.
+# compiler of the Direct3D backend. Qt for arm64 ships neither; Windows has d3dcompiler_47.
 EXTRA = ["opengl32sw.dll", "d3dcompiler_47.dll"]
 
 QT_CONF = """[Paths]
@@ -73,6 +76,7 @@ def copy_tree(qt: Path, src: Path, dst: Path) -> None:
 
 def main() -> None:
     exe, qt, out = (Path(a).resolve() for a in sys.argv[1:4])
+    runtime = Path(sys.argv[4]).resolve() if len(sys.argv) > 4 else None
     # The output folder is removed first: it must not hold the binary or Qt.
     if exe.is_relative_to(out) or qt.is_relative_to(out):
         sys.exit(f"the output folder {out} holds {exe} or {qt}")
@@ -85,11 +89,14 @@ def main() -> None:
     for module in QML:
         copy_tree(qt, qt / "qml" / module, out / "qml" / module)
     for name in EXTRA:
-        shutil.copy2(qt / "bin" / name, out / name)
+        if (qt / "bin" / name).exists():
+            shutil.copy2(qt / "bin" / name, out / name)
     (out / "qt.conf").write_text(QT_CONF)
 
-    # Qt's DLLs that anything in the folder needs, until no new one comes.
+    # Qt's and the runtime's DLLs that anything in the folder needs, until no new one comes.
     qt_bin = {p.name.lower(): p for p in (qt / "bin").glob("*.dll")}
+    if runtime:
+        qt_bin |= {p.name.lower(): p for p in runtime.glob("*.dll")}
     done: set[Path] = set()
     while True:
         pending = [p for p in out.rglob("*") if p.suffix in (".exe", ".dll") and p not in done]

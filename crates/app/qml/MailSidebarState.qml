@@ -22,8 +22,8 @@ QtObject {
     property var openAccounts: ({})
     readonly property var sidebarAccounts: nav.accounts.map(a => Object.assign({}, a, mailStatus.health(a), {
         open: openAccounts[a.id] === true, new: lookedAt.includes(a.id) ? 0 : a.new ?? 0 }))
-    // The Unified Inbox row: the total of the account counts (C4).
-    readonly property int newTotal: sidebarAccounts.reduce((n, a) => n + a.new, 0)
+    // The Unified Inbox row: the total of the counts of the accounts in it (C4).
+    readonly property int newTotal: sidebarAccounts.reduce((n, a) => a.unified === false ? n : n + a.new, 0)
     // The Unified Inbox's unread threads, read or not since you looked: the Dock badge's other count.
     readonly property int unreadTotal: nav.unified ?? 0
 
@@ -31,7 +31,7 @@ QtObject {
     // window has focus. Its mark moves to now when you start and when you stop looking, and when
     // mail comes while you look. An account without a mark gets one, so its first sync is not new.
     // The marks are kept between runs with the account's address, as the notification settings.
-    readonly property var lookedAt: looking ? (scope < 0 ? nav.accounts.map(a => a.id) : [scope]) : []
+    readonly property var lookedAt: looking ? (scope < 0 ? nav.accounts.filter(a => a.unified !== false).map(a => a.id) : [scope]) : []
     property var lastLooked: []
     // For tst_Sidebar.qml: the marks of notifications.md C2, by markKey().
     property alias countMarks: lookMarks.marks

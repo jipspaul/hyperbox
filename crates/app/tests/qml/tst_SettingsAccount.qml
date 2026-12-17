@@ -8,8 +8,8 @@ import "../../../ui/tests/support/reveal.js" as Scroll
 // Run by crates/app/tests/qml.rs. The real window in the demo, with real clicks
 // and keys: Density and Motion apply at once; a click on an account opens its page; an empty name
 // is refused and Esc puts the name back; a new name and a color in use (a swap) are saved by the
-// engine; the sync window is saved for every account, and a note says when it applies; "Load
-// remote images" reaches the reader.
+// engine; "Show in Unified Inbox" is saved and turns New mail off; the sync window is saved for
+// every account, and a note says when it applies; "Load remote images" reaches the reader.
 Item {
     id: test
     readonly property bool busy: driver.busy
@@ -124,8 +124,19 @@ Item {
               then: () => {
                   check(test.account(test.second.id).tone === test.first.tone, "the other account takes the old color")
                   check(test.page.swatches.value === test.second.tone, "the page shows the new color")
-                  test.click(test.findBy(test.page, c => c.clicked !== undefined && c.title === undefined && c.text === "Accounts"))
+                  const unified = test.findBy(test.page, c => c.objectName === "accountUnifiedSwitch")
+                  check(unified && unified.checked, "the account is in Unified Inbox by default")
+                  test.click(unified)
               } },
+            { what: "the switch takes the account out of Unified Inbox", until: () => test.account(test.first.id).unified === false,
+              then: () => {
+                  const notify = test.findBy(test.page, c => c.objectName === "accountNotifications")
+                  check(notify && notify.description === "Off · the account is not in Unified Inbox",
+                        "New mail says it is off, got " + (notify && notify.description))
+                  test.click(test.findBy(test.page, c => c.objectName === "accountUnifiedSwitch"))
+              } },
+            { what: "a second click puts it back", until: () => test.account(test.first.id).unified === true,
+              then: () => test.click(test.findBy(test.page, c => c.clicked !== undefined && c.title === undefined && c.text === "Accounts")) },
             { what: "Back returns to the list", until: () => test.pages.accountList.visible && !test.page.visible,
               then: () => {
                   check(test.pages.windowControl.value === "14", "14 days is the default window")

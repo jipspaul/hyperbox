@@ -1168,14 +1168,14 @@ fn every_event_and_property_is_in_the_workers_schema() {
         );
     }
     // Each enum's names are exactly the schema's list.
-    let list = |event: &str, prop: &str| -> Vec<String> {
-        events[event][prop]
-            .as_array()
+    let list_of = |rule: &Value| -> Vec<String> {
+        rule.as_array()
             .unwrap()
             .iter()
             .map(|v| v.as_str().unwrap().to_owned())
             .collect()
     };
+    let list = |event: &str, prop: &str| list_of(&events[event][prop]);
     let names = |all: &[&str]| all.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     // Every setting has the Worker's rule for its own.
     let settings = schema["settings"].as_object().unwrap();
@@ -1189,6 +1189,32 @@ fn every_event_and_property_is_in_the_workers_schema() {
         }
     }
     let of = |all: &[&'static str]| names(all);
+    // Every system's facts: a value the Worker does not know drops the whole event.
+    let common_list = |prop: &str| list_of(&schema["common"][prop]);
+    assert_eq!(
+        common_list("os"),
+        of(&Os::ALL.iter().map(|x| x.as_str()).collect::<Vec<_>>())
+    );
+    assert_eq!(
+        common_list("install"),
+        of(&Install::ALL.iter().map(|x| x.as_str()).collect::<Vec<_>>())
+    );
+    assert_eq!(
+        common_list("arch"),
+        of(&Arch::ALL.iter().map(|x| x.as_str()).collect::<Vec<_>>())
+    );
+    assert_eq!(
+        list("app.started", "desktop"),
+        of(&Desktop::ALL.iter().map(|x| x.as_str()).collect::<Vec<_>>())
+    );
+    assert_eq!(
+        list("app.started", "session"),
+        of(&Session::ALL.iter().map(|x| x.as_str()).collect::<Vec<_>>())
+    );
+    assert_eq!(
+        list("app.started", "gpu"),
+        of(&Gpu::ALL.iter().map(|x| x.as_str()).collect::<Vec<_>>())
+    );
     assert_eq!(
         list("app.active", "trigger"),
         of(&ActiveTrigger::ALL

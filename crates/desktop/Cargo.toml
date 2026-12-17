@@ -57,5 +57,5 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 [target.'cfg(windows)'.dependencies]
 # Explorer and the "Open with" chooser start as processes (`windows/open.rs`).
 tokio = { version = "1", features = ["process"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Power", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Power", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications"] }

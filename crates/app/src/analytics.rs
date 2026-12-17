@@ -104,7 +104,7 @@ use cxx_qt::CxxQtType;
 use cxx_qt_lib::QString;
 use hyperbox_analytics::{
     Active, Analytics as Service, Arch, Common, Config, Count, Desktop, Detail, ErrorKind, Event,
-    Feature, Gpu, HttpTransport, Install, Mailbox, Os, Page, Provider, Screen, Session, Settings,
+    Feature, Gpu, HttpTransport, Install, Mailbox, Page, Provider, Screen, Session, Settings,
     Setup, SetupPage, SetupReason, SetupSide, SourcePlace, StackReport, Started, Step, SyncKind,
     Transport, UpdateStage, UpdateStep, Version, Via, View, Where,
 };
@@ -335,25 +335,32 @@ fn panic_place(report: &str) -> Option<SourcePlace> {
 }
 
 fn common() -> Common {
+    let platform = crate::platform::current();
     let install = match crate::install::kind() {
-        crate::install::Kind::SelfUpdating if std::env::consts::OS == "macos" => Install::Dmg,
-        crate::install::Kind::SelfUpdating => Install::AppImage,
+        crate::install::Kind::SelfUpdating => platform.analytics_install(),
         crate::install::Kind::Package(p) if p.label.contains("AUR") => Install::Aur,
         crate::install::Kind::Package(_) => Install::Package,
         crate::install::Kind::Source => Install::Source,
     };
+    let version = hyperbox_core::version();
     Common {
-        version: Version::parse(hyperbox_core::version()),
-        os: if std::env::consts::OS == "macos" {
-            Os::Macos
-        } else {
-            Os::Linux
-        },
+        version: Version::parse(version),
+        os: platform.analytics_os(),
         os_version: hyperbox_desktop::info::os_version(),
         arch: Arch::parse(std::env::consts::ARCH).unwrap_or(Arch::Other),
         install,
-        internal: std::env::var_os("HYPERBOX_ANALYTICS_INTERNAL").is_some_and(|v| v == "1"),
+        internal: internal(
+            version,
+            std::env::var_os("HYPERBOX_ANALYTICS_INTERNAL").is_some_and(|v| v == "1"),
+        ),
     }
+}
+
+/// The team's own install: `HYPERBOX_ANALYTICS_INTERNAL=1`, or a test build. A release version is
+/// plain `x.y.z`; a build with a pre-release part (`0.0.4-windows.1`, `0.0.1-dev`) is one the team
+/// made by hand to test, which no person installs.
+fn internal(version: &str, marked: bool) -> bool {
+    marked || version.contains('-')
 }
 
 /// Reads the desktop and the GPU (files): it runs on the analytics thread.
@@ -368,6 +375,7 @@ fn started_event(scale: f64, start_ms: u64) -> Event {
         ("xfce", Desktop::Xfce),
         ("cinnamon", Desktop::Cinnamon),
         ("aqua", Desktop::Macos),
+        ("windows", Desktop::Windows),
     ]
     .into_iter()
     .find_map(|(name, d)| desktop.contains(name).then_some(d))
@@ -375,6 +383,7 @@ fn started_event(scale: f64, start_ms: u64) -> Event {
     let session = match session.as_str() {
         "x11" => Session::X11,
         "cocoa" => Session::Macos,
+        "windows" => Session::Windows,
         _ => Session::Wayland,
     };
     let gpu = hyperbox_desktop::info::gpu_vendor()
@@ -786,8 +795,16 @@ mod tests {
             crate::platform::current()
                 .memory_mb()
                 .is_some_and(|mb| mb > 0),
-            "Linux reads PSS, macOS the footprint"
+            "Linux reads PSS, macOS the footprint, Windows the private working set"
         );
+    }
+
+    #[test]
+    fn a_test_build_is_the_teams_own() {
+        assert!(!internal("0.1.61", false));
+        assert!(internal("0.1.61", true));
+        assert!(internal("0.0.4-windows.1", false));
+        assert!(internal("0.0.1-dev", false));
     }
 
     #[test]

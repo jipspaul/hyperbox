@@ -49,6 +49,14 @@ impl Platform for MacOS {
         "macOS app"
     }
 
+    fn analytics_os(&self) -> hyperbox_analytics::Os {
+        hyperbox_analytics::Os::Macos
+    }
+
+    fn analytics_install(&self) -> hyperbox_analytics::Install {
+        hyperbox_analytics::Install::Dmg
+    }
+
     fn mail_apps_platform(&self) -> Option<hyperbox_migrate::Platform> {
         Some(hyperbox_migrate::Platform::MacOs)
     }

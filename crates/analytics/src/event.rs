@@ -275,13 +275,13 @@ names!(
         DeleteSnippet = "delete_snippet",
     }
 );
-names!(Desktop { Kde = "kde", Gnome = "gnome", Hyprland = "hyprland", Sway = "sway", Xfce = "xfce", Cinnamon = "cinnamon", Other = "other", Macos = "macos" });
-names!(Session { Wayland = "wayland", X11 = "x11", Macos = "macos" });
+names!(Desktop { Kde = "kde", Gnome = "gnome", Hyprland = "hyprland", Sway = "sway", Xfce = "xfce", Cinnamon = "cinnamon", Other = "other", Macos = "macos", Windows = "windows" });
+names!(Session { Wayland = "wayland", X11 = "x11", Macos = "macos", Windows = "windows" });
 names!(Gpu { Nvidia = "nvidia", Amd = "amd", Intel = "intel", Apple = "apple", Other = "other" });
 names!(Mailbox { Under1k = "lt1k", To10k = "1k-10k", To100k = "10k-100k", Over100k = "gt100k" });
-names!(Os { Linux = "linux", Macos = "macos" });
+names!(Os { Linux = "linux", Macos = "macos", Windows = "windows" });
 names!(Arch { X86_64 = "x86_64", Aarch64 = "aarch64", Other = "other" });
-names!(Install { AppImage = "appimage", Aur = "aur", Package = "package", Dmg = "dmg", Source = "source" });
+names!(Install { AppImage = "appimage", Aur = "aur", Package = "package", Dmg = "dmg", Setup = "setup", Source = "source" });
 
 /// A QML name in snake case (`gmailPassword` → `gmail_password`).
 fn snake(text: &str) -> String {

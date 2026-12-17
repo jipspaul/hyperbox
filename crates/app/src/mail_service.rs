@@ -231,6 +231,11 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "setAccountIcon"]
         fn set_account_icon(self: &MailService, account: f64, name: &QString);
+        /// Saves whether the Account's mail is in the Unified Inbox and the other unified
+        /// mailboxes. Answers with `accountUpdated`.
+        #[qinvokable]
+        #[cxx_name = "setAccountUnified"]
+        fn set_account_unified(self: &MailService, account: f64, on: bool);
         /// The icons of the library that match `query`, as JSON `[{name, label, path}]`: the
         /// suggested icons for an empty query (`account_icons::search`).
         #[qinvokable]
@@ -634,6 +639,12 @@ impl qobject::MailService {
         let name = name.to_string();
         self.change_sending(account, move |s| async move {
             s.set_account_icon(AccountId(account as i64), &name).await
+        });
+    }
+
+    fn set_account_unified(&self, account: f64, on: bool) {
+        self.change_sending(account, move |s| async move {
+            s.set_account_unified(AccountId(account as i64), on).await
         });
     }
 

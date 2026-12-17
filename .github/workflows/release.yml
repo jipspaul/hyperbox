@@ -67,7 +67,7 @@ jobs:
           draft() {
             gh release create "v$1" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
               --title "Hyperbox $1" --generate-notes \
-              --notes "Install: curl -fsSL https://hyperbox.email/install.sh | sh (or see https://github.com/$GITHUB_REPOSITORY#install). Linux: the AppImage; macOS (Apple silicon): the DMG. Check the files against SHA256SUMS. An installed app updates itself."
+              --notes "Install: curl -fsSL https://hyperbox.email/install.sh | sh (or see https://github.com/$GITHUB_REPOSITORY#install). Linux: the AppImage (x86_64; aarch64 is a beta); macOS: the DMG (arm64 for Apple silicon, x86_64 for Intel); Windows: Setup.exe or the portable zip (x86_64; arm64 is a beta). Check the files against SHA256SUMS. An installed app updates itself."
           }
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             version=${GITHUB_REF_NAME#v}
@@ -119,10 +119,12 @@ jobs:
           # Runner labels: repo variables RUNNER_X64 and RUNNER_ARM64 (docs/release.md), or GitHub's.
           - arch: x86_64
             runner: ${{ vars.RUNNER_X64 || 'ubuntu-latest' }}
-          # Off: Qt's aarch64 build of 6.12 needs glibc 2.38, and the build image is Ubuntu 22.04
-          # (glibc 2.35). It needs an Ubuntu 24.04 build image for aarch64 first (docs/release.md).
-          # - arch: aarch64
-          #   runner: ${{ vars.RUNNER_ARM64 || 'ubuntu-22.04-arm' }}
+            base: ubuntu:22.04
+          # Qt's aarch64 build of 6.12 needs glibc 2.38: the aarch64 image is Ubuntu 24.04
+          # (docs/release.md). A beta: no smoke check.
+          - arch: aarch64
+            runner: ${{ vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
+            base: ubuntu:24.04
     name: build (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
@@ -162,7 +164,7 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/hyperbox-build:$qt-${{ matrix.arch }}-$hash"
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           if ! docker pull -q "$image"; then
-            docker build -t "$image" packaging/appimage
+            docker build --build-arg BASE=${{ matrix.base }} -t "$image" packaging/appimage
             docker push -q "$image"
           fi
           docker tag "$image" hyperbox-appimage
@@ -195,7 +197,9 @@ jobs:
             hyperbox-appimage bash -c "packaging/appimage/build.sh && sccache --show-stats"
           # The container wrote as root; rust-cache saves as the runner's user.
           sudo chown -R "$(id -u):$(id -g)" target dist ~/.cargo
+      # aarch64 is a beta, built only (the owner, 2026-12-17).
       - name: Smoke check on Ubuntu 24.04
+        if: matrix.arch == 'x86_64'
         run: |
           docker run --rm -v "$PWD/dist:/dist:ro" -v "$PWD/packaging:/p:ro" ubuntu:24.04 \
             /p/appimage/smoke.sh "/dist/appimage/Hyperbox-$VERSION-linux-${{ matrix.arch }}.AppImage"
@@ -261,6 +265,12 @@ jobs:
       matrix:
         include:
           - arch: arm64
+            target: aarch64-apple-darwin
+            runner: ${{ vars.RUNNER_MACOS_ARM64 || 'macos-15' }}
+          # Intel Macs: built on the same Apple silicon Mac (Qt's frameworks hold both
+          # architectures); ICU is built for x86_64 under Rosetta, and the smoke check runs there.
+          - arch: x86_64
+            target: x86_64-apple-darwin
             runner: ${{ vars.RUNNER_MACOS_ARM64 || 'macos-15' }}
     name: build (macos-${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
@@ -290,6 +300,8 @@ jobs:
           echo "CARGO_TARGET_DIR=$HOME/hyperbox-target/qt-$QT_VERSION" >> "$GITHUB_ENV"
           echo "SCCACHE_GHA_ENABLED=false" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         if: runner.environment != 'self-hosted'
         with:
@@ -386,9 +398,18 @@ jobs:
           else
             echo "::warning::no notary credentials: the app is signed but not notarized"
           fi
+      # The x86_64 ICU (packaging/macos/icu.sh, about 10 min under Rosetta); the Mac mini keeps
+      # it in ~/hyperbox-icu.
+      - name: ICU for x86_64 (cache)
+        if: matrix.arch == 'x86_64' && runner.environment == 'github-hosted'
+        uses: actions/cache@v4
+        with:
+          path: ~/hyperbox-icu
+          key: icu-79.1-x86_64-${{ hashFiles('packaging/macos/icu.sh') }}
       - name: Build
         env:
           HYPERBOX_VERSION: ${{ needs.prepare.outputs.version }}
+          HYPERBOX_MAC_ARCH: ${{ matrix.arch }}
           PREVIOUS_RELEASES: https://github.com/${{ github.repository }}
           QMAKE: ${{ env.QT_ROOT_DIR }}/bin/qmake
         run: packaging/macos/build.sh && sccache --show-stats
@@ -448,12 +469,23 @@ jobs:
           if-no-files-found: error
 
   # Windows, built on Linux (docs/adr/0028): the cross toolchain of packaging/windows/cross-setup.sh,
-  # then packaging/windows/build.sh makes Setup.exe and the update packages, signed when the
-  # "release" environment has a certificate.
+  # then packaging/windows/build.sh makes Setup.exe, the portable zip and the update packages,
+  # signed when the "release" environment has a certificate. The repo variable RUNNER_WINDOWS
+  # (hyperbox-win) sends it to the self-hosted runner on agent-env, beside the Linux job. Both
+  # architectures build there, one after the other (one runner). arm64 is cross-compiled the same
+  # way, with Qt's arm64 build and Rust's aarch64-pc-windows-msvc.
   build-windows:
     needs: prepare
-    name: build (windows-x86_64)
-    runs-on: ${{ vars.RUNNER_X64 || 'ubuntu-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            target: aarch64-pc-windows-msvc
+    name: build (windows-${{ matrix.arch }})
+    runs-on: ${{ vars.RUNNER_WINDOWS || vars.RUNNER_X64 || 'ubuntu-latest' }}
     timeout-minutes: 120
     permissions:
       contents: write
@@ -464,15 +496,61 @@ jobs:
       HYPERBOX_GOOGLE_CLIENT_SECRET: ${{ secrets.HYPERBOX_GOOGLE_CLIENT_SECRET }}
       HYPERBOX_MICROSOFT_CLIENT_ID: ${{ secrets.HYPERBOX_MICROSOFT_CLIENT_ID }}
       HYPERBOX_LOGO_DEV_TOKEN: ${{ secrets.HYPERBOX_LOGO_DEV_TOKEN }}
+      # sccache keeps compiled Rust and the clang-cl C++ in the GitHub Actions cache, as in the
+      # Linux build: a cold compile took 27 min (2026-12-17).
+      SCCACHE_GHA_ENABLED: "true"
+      CARGO_BUILD_RUSTC_WRAPPER: sccache
+      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v4
+      # The self-hosted runner keeps the target folder (outside the checkout, which the checkout
+      # cleans) and sccache's local cache between runs, as the Mac mini does. Its sccache server
+      # has a port of its own: on the default port, a server that another user (root) started
+      # would compile the job's code as that user.
+      - name: The self-hosted runner's caches
+        if: runner.environment == 'self-hosted'
+        run: |
+          echo "SCCACHE_GHA_ENABLED=false" >> "$GITHUB_ENV"
+          echo "SCCACHE_SERVER_PORT=4237" >> "$GITHUB_ENV"
+          echo "SCCACHE_CACHE_SIZE=10G" >> "$GITHUB_ENV"
+          # vpk's work folder (/tmp/velopack) and mktemp go in the job's temp folder: another user's
+          # /tmp/velopack stopped the pack, and the runner cleans its temp folder after each job.
+          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          # The disk is shared with other work: the target folder of another Qt version goes, and
+          # this one goes when it grows past 30 GB (cargo keeps every old build) or when the disk
+          # has less than 40 GB free. sccache then fills it again in a few minutes.
+          target=$HOME/hyperbox-target/windows-qt-6.12.0
+          mkdir -p "$HOME/hyperbox-target"
+          find "$HOME/hyperbox-target" -mindepth 1 -maxdepth 1 ! -path "$target" -exec rm -rf {} +
+          if [ -d "$target" ]; then
+            used=$(du -s --block-size=1G "$target" | cut -f1)
+            free=$(df --output=avail --block-size=1G "$HOME" | tail -1 | tr -d ' ')
+            if [ "$used" -gt 30 ] || [ "$free" -lt 40 ]; then
+              echo "removing the target folder ($used GB; $free GB free on the disk)"
+              rm -rf "$target"
+            fi
+          fi
+          echo "CARGO_TARGET_DIR=$target" >> "$GITHUB_ENV"
+          df -h "$HOME" | tail -1
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-pc-windows-msvc
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: windows-x86_64
+          key: windows-${{ matrix.arch }}
           cache-targets: false
+      - uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: "v0.21.0"
+      # cargo-xwin's MSVC CRT and Windows SDK: the download from Microsoft took 15 min
+      # (2026-12-17). A new key downloads them again. A self-hosted runner keeps the folder, and
+      # needs no copy in GitHub's cache (10 GB for the repo, which sccache uses too).
+      - name: MSVC CRT and Windows SDK (cache)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/cargo-xwin
+          key: cargo-xwin-1
       # The build tools (moc, rcc, qmlcachegen, qsb) come from the Linux Qt of the same version.
       - name: Qt for Linux (the build tools)
         uses: jurplel/install-qt-action@v4
@@ -483,28 +561,46 @@ jobs:
           arch: linux_gcc_64
           modules: qtshadertools
           cache: true
+          # Qt's system libraries come with apt and sudo; the self-hosted runner has them and no sudo.
+          install-deps: ${{ runner.environment == 'github-hosted' }}
       - name: Tools
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq clang lld llvm p7zip-full osslsigncode
+          # The self-hosted runner has them (from other packages: llvm-21, 7zip) and no sudo. The
+          # LLVM tools are in clang's folder, which env.sh puts on PATH.
+          llvm=$(dirname "$(realpath "$(command -v clang || echo /none)")")
+          missing=no
+          for tool in lld-link 7z osslsigncode "$llvm/llvm-readobj"; do
+            command -v "$tool" >/dev/null || missing=yes
+          done
+          if [ "$missing" = yes ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq clang lld llvm p7zip-full osslsigncode
+          fi
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-xwin
-      # vpk 1.3.39-g8d2844f runs on the .NET 10 runtime.
+      # vpk 1.3.39-g8d2844f runs on the .NET 10 runtime. It goes in the tool cache: the
+      # self-hosted runner cannot write /usr/share/dotnet, and keeps it there.
       - uses: actions/setup-dotnet@v4
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.tool_cache }}/dotnet
         with:
           dotnet-version: "10.0.x"
       - name: vpk
         run: |
-          dotnet tool install -g vpk --version 1.3.39-g8d2844f
+          # update installs it, or keeps the self-hosted runner's copy from the last run.
+          dotnet tool update -g vpk --version 1.3.39-g8d2844f
           echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
       - name: Qt for Windows (cache)
+        if: runner.environment == 'github-hosted'
         uses: actions/cache@v4
         with:
-          path: ~/qt-win/download
-          key: qt-win-6.12.0-${{ hashFiles('packaging/windows/cross-setup.sh') }}
+          path: ~/qt-win-${{ matrix.arch }}/download
+          key: qt-win-${{ matrix.arch }}-6.12.0-${{ hashFiles('packaging/windows/cross-setup.sh') }}
       - name: Cross toolchain
-        run: packaging/windows/cross-setup.sh "$QT_ROOT_DIR" "$HOME/qt-win"
+        env:
+          HYPERBOX_WIN_ARCH: ${{ matrix.arch }}
+        run: packaging/windows/cross-setup.sh "$QT_ROOT_DIR" "$HOME/qt-win-$HYPERBOX_WIN_ARCH"
       # The code signing certificate (a base64 PKCS #12) and its password. Hyperbox's self-signed
       # certificate for now: every file is signed, but no PC trusts it yet, so SmartScreen still
       # warns. A trusted certificate (SignPath, Certum) replaces it.
@@ -526,7 +622,8 @@ jobs:
         env:
           HYPERBOX_VERSION: ${{ needs.prepare.outputs.version }}
           PREVIOUS_RELEASES: https://github.com/${{ github.repository }}
-        run: CROSS="$HOME/qt-win" packaging/windows/build.sh
+          HYPERBOX_WIN_ARCH: ${{ matrix.arch }}
+        run: CROSS="$HOME/qt-win-$HYPERBOX_WIN_ARCH" packaging/windows/build.sh && sccache --show-stats
       - name: Remove the key
         if: always()
         run: rm -f "$RUNNER_TEMP/windows.pfx" "$RUNNER_TEMP/windows.pfx.password"
@@ -535,39 +632,33 @@ jobs:
           mkdir files
           for f in dist/windows/*; do
             case "$(basename "$f")" in
-              *-Portable.zip) continue ;;
               *.nupkg) [[ "$(basename "$f")" == Hyperbox-"$VERSION"-* ]] || continue ;;
             esac
             cp "$f" files/
           done
-          (cd files && sha256sum -- * | tee "../dist/SHA256SUMS-windows-x86_64")
-      # Publish does not wait for this job, so the release may be out already. The sums go up as
-      # their own file: SHA256SUMS can be written before this job ends.
+          (cd files && sha256sum -- * | tee "../dist/SHA256SUMS-windows-${{ matrix.arch }}")
+      # The files go up to the draft; publish adds their sums to SHA256SUMS.
       - name: Upload to the release
         if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          cp dist/SHA256SUMS-windows-x86_64 files/
-          gh release upload "v$VERSION" files/* --repo "$GITHUB_REPOSITORY" --clobber
+        run: gh release upload "v$VERSION" files/* --repo "$GITHUB_REPOSITORY" --clobber
       - uses: actions/upload-artifact@v4
         with:
-          name: sums-windows-x86_64
-          path: dist/SHA256SUMS-windows-x86_64
+          name: sums-windows-${{ matrix.arch }}
+          path: dist/SHA256SUMS-windows-${{ matrix.arch }}
           if-no-files-found: error
       - if: ${{ inputs.dry_run }}
         uses: actions/upload-artifact@v4
         with:
-          name: windows-x86_64
+          name: windows-${{ matrix.arch }}
           path: files/
           if-no-files-found: error
 
-  # Linux and macOS must build. Publish does not wait for Windows: a slow or failed Windows build
-  # never holds the release back. The Windows job adds its files (and its own SHA256SUMS file)
-  # to the release when it ends, and the run shows a failure.
+  # Linux, macOS and Windows must build: a release is public only with the files of every platform.
   publish:
-    needs: [prepare, build, build-macos]
-    if: ${{ !inputs.dry_run && !cancelled() && needs.prepare.result == 'success' && needs.build.result == 'success' && needs.build-macos.result == 'success' }}
+    needs: [prepare, build, build-macos, build-windows]
+    if: ${{ !inputs.dry_run && !cancelled() && needs.prepare.result == 'success' && needs.build.result == 'success' && needs.build-macos.result == 'success' && needs.build-windows.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

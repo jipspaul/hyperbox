@@ -456,7 +456,11 @@ impl View {
             return Ok(result);
         }
         for account in store.accounts()? {
-            if self.scope.is_some_and(|scope| scope != account.id) {
+            let shown = match self.scope {
+                Some(scope) => scope == account.id,
+                None => mailbox::in_unified(&account),
+            };
+            if !shown {
                 continue;
             }
             let folders = store.folders(account.id)?;
@@ -515,13 +519,12 @@ impl View {
         match (&self.search, self.scope) {
             (Some(search), None) => Ok(search.clone()),
             (Some(search), Some(account)) => Ok(search.clone().and(Term::Account(account))),
-            (None, scope) => {
-                let folders = match scope {
-                    Some(account) => store.folders(account)?,
-                    None => Vec::new(),
-                };
-                Ok(mailbox::query(&self.mailbox, scope, &folders))
-            }
+            (None, Some(account)) => Ok(mailbox::query(
+                &self.mailbox,
+                Some(account),
+                &store.folders(account)?,
+            )),
+            (None, None) => Ok(mailbox::unified_query(&self.mailbox, &store.accounts()?)),
         }
     }
 }
@@ -532,10 +535,19 @@ async fn pinned(s: &Service, view: &View) -> HashMap<ThreadId, i64> {
     if view.mailbox != Mailbox::Inbox || view.search.is_some() || view.only.any() {
         return HashMap::new();
     }
+    let left_out: HashSet<AccountId> = s
+        .accounts()
+        .iter()
+        .filter(|a| !mailbox::in_unified(a))
+        .map(|a| a.id)
+        .collect();
     match s.engine.reminders().await {
         Ok(reminders) => reminders
             .into_iter()
-            .filter(|r| view.scope.is_none_or(|scope| scope == r.account))
+            .filter(|r| match view.scope {
+                Some(scope) => scope == r.account,
+                None => !left_out.contains(&r.account),
+            })
             .map(|r| (r.thread, r.fired))
             .collect(),
         Err(e) => {

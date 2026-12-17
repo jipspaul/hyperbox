@@ -20,6 +20,17 @@ use super::reminders::{self, Upcoming};
 use super::{Preferences, Scope, qobject::DesktopNotifications};
 use crate::service::service;
 
+/// Why the account's new mail gets no notification now: its preferences, or the account is out
+/// of the unified mailboxes.
+fn mail_blocked(prefs: &Preferences, account: AccountId) -> Option<&'static str> {
+    prefs.blocked(account).or_else(|| {
+        service()
+            .account(account)
+            .is_some_and(|a| !crate::mailbox::in_unified(&a))
+            .then_some("the account is out of the Unified Inbox")
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Key {
     Mail(AccountId),
@@ -364,7 +375,7 @@ impl<N: Notifier> Delivery<N> {
             }
         };
         let owner = service().account(account);
-        let blocked = prefs.blocked(account);
+        let blocked = mail_blocked(prefs, account);
         let people = prefs.scope(account) == Scope::People;
         let unread = !rows.is_empty();
         if people {
@@ -408,7 +419,7 @@ impl<N: Notifier> Delivery<N> {
         match event {
             Event::NewMail { account, messages } => {
                 let prefs = prefs.borrow().clone();
-                let blocked = prefs.blocked(account);
+                let blocked = mail_blocked(&prefs, account);
                 debug(|| {
                     format!(
                         "account {}: {} new messages{}",

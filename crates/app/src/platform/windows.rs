@@ -37,6 +37,37 @@ impl Platform for Windows {
         "Windows app"
     }
 
+    fn analytics_os(&self) -> hyperbox_analytics::Os {
+        hyperbox_analytics::Os::Windows
+    }
+
+    /// Velopack's Setup.exe installs it for the person (`packaging/windows`).
+    fn analytics_install(&self) -> hyperbox_analytics::Install {
+        hyperbox_analytics::Install::Setup
+    }
+
+    /// The private working set: what Task Manager shows as the process's memory.
+    fn memory_mb(&self) -> Option<u64> {
+        use windows_sys::Win32::System::ProcessStatus::{
+            K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2,
+        };
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let mut counters = PROCESS_MEMORY_COUNTERS_EX2 {
+            cb: size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: the pseudo handle of this process, and a buffer of the size `cb` gives.
+        let ok = unsafe {
+            K32GetProcessMemoryInfo(
+                GetCurrentProcess(),
+                (&raw mut counters).cast::<PROCESS_MEMORY_COUNTERS>(),
+                counters.cb,
+            )
+        };
+        (ok != 0 && counters.PrivateWorkingSetSize > 0)
+            .then_some(counters.PrivateWorkingSetSize as u64 / (1024 * 1024))
+    }
+
     /// The process's identity (the taskbar groups its windows and pins it by it, toasts carry
     /// it), then the registrations of this executable (`hyperbox_desktop::windows::install`), at
     /// each start, so an updated or moved install points to its new path.

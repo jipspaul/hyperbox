@@ -1035,6 +1035,7 @@ Item {
         account: root.account ?? { id: -1, tone: 1, name: "", address: "", provider: "", signIn: "", server: "" }
         accounts: root.accounts
         notifyText: {
+            if (root.account?.unified === false) return qsTr("Off · the account is not in Unified Inbox")
             const scope = root.account ? root.notifications.scopeFor(root.account) : "same"
             return scope === "same" ? qsTr("Default · %1 · set in Notifications").arg(root.scopeNames[root.notifications.scope])
                 : qsTr("%1 · set in Notifications").arg(root.scopeNames[scope])
@@ -1044,6 +1045,7 @@ Item {
         onRenamed: name => MailService.updateAccount(root.account.id, name, root.account.tone)
         onColorChosen: tone => MailService.updateAccount(root.account.id, root.account.name, tone)
         onIconChosen: name => MailService.setAccountIcon(root.account.id, name)
+        onUnifiedToggled: on => MailService.setAccountUnified(root.account.id, on)
         iconSearch: query => JSON.parse(MailService.searchIcons(query))
         onSenderNameSaved: name => MailService.setSenderName(root.account.id, name)
         onIdentitySaved: (address, name) => MailService.saveIdentity(root.account.id, address, name)

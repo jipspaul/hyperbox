@@ -1,6 +1,6 @@
 # Make a release
 
-The release workflow (`.github/workflows/release.yml`, [ADR 0017](adr/0017-distribution-and-updates.md)) makes a release in one run: it tags the next version, builds Hyperbox once for each architecture, each on a native runner (Linux x86_64 and macOS arm64 now; Linux aarch64 is ready but off, see below). Each build job runs **one** cargo build in an Ubuntu 22.04 container with Qt 6.12.0 from Qt's own builds (`packaging/appimage/build.sh`). linuxdeploy puts Qt and Qt WebEngine next to the binary in an AppDir, and the job makes all of the architecture's files from that one AppDir:
+The release workflow (`.github/workflows/release.yml`, [ADR 0017](adr/0017-distribution-and-updates.md)) makes a release in one run: it tags the next version, builds Hyperbox once for each architecture, each on a native runner (Linux x86_64 and aarch64, macOS arm64 and x86_64, Windows x64 and ARM64). Each Linux build job runs **one** cargo build in an Ubuntu 22.04 container (24.04 for aarch64, see below) with Qt 6.12.0 from Qt's own builds (`packaging/appimage/build.sh`). linuxdeploy puts Qt and Qt WebEngine next to the binary in an AppDir, and the job makes all of the architecture's files from that one AppDir:
 
 | File | For |
 | --- | --- |
@@ -145,9 +145,9 @@ If a build fails after `prepare` pushed the tag, the tag and the draft stay (a d
 
 Nothing remains by hand: the `aur` job updates the AUR package `hyperbox-bin` after `publish` (below). A release is one click.
 
-## aarch64 (off)
+## aarch64 (beta)
 
-The matrix has an aarch64 entry, commented out. Qt's aarch64 build of 6.12 (from aqtinstall) needs glibc 2.38, and the build image is Ubuntu 22.04 (glibc 2.35): qmake does not start there (seen in the first dry run, 2026-11-29). To turn it on: give the Dockerfile an Ubuntu 24.04 base for arm64 (its package names differ, for example `libasound2t64`), then remove the `#` from the two matrix lines. An aarch64 AppImage then needs Ubuntu 24.04, Debian 13 or later. The scripts, the channels (`linux-aarch64`) and the PKGBUILD already handle it.
+The aarch64 entry of the matrix builds on GitHub's free ARM runner (`ubuntu-24.04-arm`, or `RUNNER_ARM64`). Qt's aarch64 build of 6.12 (from aqtinstall) needs glibc 2.38, and qmake does not start on Ubuntu 22.04 (glibc 2.35; seen in the first dry run, 2026-11-29), so its build image is Ubuntu 24.04 (the Dockerfile's `BASE`; it installs `libasound2t64` where 22.04 has `libasound2`). The aarch64 AppImage needs glibc 2.39: Ubuntu 24.04, Debian 13, Fedora 40 or later (`install.sh` checks it). It is a beta: built only, with no smoke check and no run on an ARM machine yet (the owner, 2026-12-17). The channel is `linux-aarch64`; the AUR package takes its tarball (`publish.sh`).
 
 ## Runners and caches
 
@@ -174,6 +174,18 @@ The signing keychain of a run is deleted at its end. The setup on the Mac:
 - A job runs with the owner's files, keys and sign-ins. Only the release workflow names `hyperbox-mac`, and pull requests from forks wait for the owner's approval before any workflow runs (Settings → Actions → "Require approval for all outside collaborators"), so only code the owner merged runs there. The plan is to move the runner into a Tart macOS VM (a VM for each job, as GitHub does), which takes the owner's account out of reach.
 - The Mac's home line loses about one request in fifty to Apple's timestamp server, and codesign asks once for each signed part: vpk's `--deep` sign of the app (about 120 parts) failed in three releases out of three. `build.sh` puts `packaging/macos/codesign-shim/codesign` first on PATH: a `--deep` sign of an app signs its parts itself, six at a time, then the app, and a sign whose timestamp was lost runs again (up to five times). On GitHub's Macs it changes nothing but the order.
 - To go back to GitHub's Macs, delete the variable. To remove the runner: `./svc.sh uninstall`, then `./config.sh remove` with a removal token.
+
+### The agent-env runner
+
+The Windows job runs on agent-env (the Hetzner VM) when the repo variable `RUNNER_WINDOWS` is `hyperbox-win` (without it, on `RUNNER_X64` or GitHub's `ubuntu-latest`). It then builds at the same time as the Linux job on GitHub's runner, on 12 cores in place of 4. These stay between runs: the target folder (`~/hyperbox-target/windows-qt-<Qt version>`), sccache's local cache (the GitHub cache is off there), cargo-xwin's MSVC CRT and SDK, Qt for Windows (`~/qt-win`), .NET and vpk.
+
+- The runner runs as the user `gha` (no sudo, no docker group), so a job cannot read `/root`, where the Windows signing key is kept. The job gets the key from the release environment's secret, as on GitHub. It is in `/home/gha/runner` (name `agent-env`, label `hyperbox-win`), a systemd service (`actions.runner.daedlock-hyperbox.agent-env`; `./svc.sh status`, `stop`, `start` as root in that folder).
+- The build tools (clang, lld, llvm, 7z, osslsigncode) and jq (which `taiki-e/install-action` needs) are installed on the machine; the job installs the build tools with apt only where they are missing, and a tool that an action installs with sudo must be installed on the machine first.
+- The job's sccache server listens on port 4237 (`SCCACHE_SERVER_PORT`). sccache compiles inside its server, and builds as root on agent-env start one on the default port 4226: a job that used it would compile as root.
+- Qt's system libraries are installed on the machine; `install-qt-action` installs them (apt with sudo) only on GitHub's runners.
+- Only the release workflow names `hyperbox-win`, and pull requests from forks wait for the owner's approval, as for the Mac mini.
+- Disk: each job first removes the target folder of another Qt version, and this one when it is larger than 30 GB or the disk has less than 40 GB free; sccache keeps at most 10 GB. Together the runner holds about 50 GB at most (`/home/gha`). The GitHub cache steps for cargo-xwin and Qt for Windows run only on GitHub's runners.
+- To go back to GitHub's runner, delete the variable. To remove the runner: `./svc.sh uninstall`, then `./config.sh remove` with a removal token.
 
 Caches keep a release run from compiling everything again:
 
@@ -249,12 +261,12 @@ DISCORD_RELEASES_WEBHOOK=<url> packaging/discord-release.py v0.1.41     # posts 
 
 ## macOS
 
-The job `build-macos` runs `packaging/macos/build.sh` on a Mac runner (`macos-15`, Apple silicon; the repo variable `RUNNER_MACOS_ARM64` names another). One cargo build, then:
+The job `build-macos` runs `packaging/macos/build.sh` on a Mac runner (`macos-15`, Apple silicon; the repo variable `RUNNER_MACOS_ARM64` names another), once for each architecture (the matrix: `arm64`, then `x86_64` for Intel Macs, on the same Apple silicon Mac). One cargo build for each, then (`<arch>` is `arm64` or `x86_64`):
 
 | File | For |
 | --- | --- |
-| `Hyperbox-X.Y.Z-macos-arm64.dmg` | The disk image people download: `Hyperbox.app` and a link to Applications, each in a frosted well on the app icon's lilac background (`packaging/macos/dmg/`, drawn by `background.py`; the icon positions are in `settings.py`; `dmgbuild` lays the window out without Finder scripting, so it also works on a headless Mac). The mounted volume shows `hyperbox-volume.icns`. The icons come from `crates/desktop/data/icons/macos/build.py` (on a Mac with Xcode 26 or later; its outputs are committed). The volume icon's drive is a 3D render, `macos/volume/drive.png`, made by `macos/volume/render.py` in Blender (`blender -b --factory-startup -P …/render.py`); it is committed too. |
-| `Hyperbox-X.Y.Z-macos-arm64-full.nupkg`, `…-delta.nupkg`, `releases.macos-arm64.json`, `assets.macos-arm64.json` | The app's own updates (Velopack, channel `macos-arm64`): `UpdateMac` in the bundle replaces `Hyperbox.app` when the app quits. |
+| `Hyperbox-X.Y.Z-macos-<arch>.dmg` | The disk image people download: `Hyperbox.app` and a link to Applications, each in a frosted well on the app icon's lilac background (`packaging/macos/dmg/`, drawn by `background.py`; the icon positions are in `settings.py`; `dmgbuild` lays the window out without Finder scripting, so it also works on a headless Mac). The mounted volume shows `hyperbox-volume.icns`. The icons come from `crates/desktop/data/icons/macos/build.py` (on a Mac with Xcode 26 or later; its outputs are committed). The volume icon's drive is a 3D render, `macos/volume/drive.png`, made by `macos/volume/render.py` in Blender (`blender -b --factory-startup -P …/render.py`); it is committed too. |
+| `Hyperbox-X.Y.Z-macos-<arch>-full.nupkg`, `…-delta.nupkg`, `releases.macos-<arch>.json`, `assets.macos-<arch>.json` | The app's own updates (Velopack, channel `macos-<arch>`): `UpdateMac` in the bundle replaces `Hyperbox.app` when the app quits. |
 
 Steps of `build.sh`: `bundle.py` makes `Hyperbox.app` (Info.plist, the icon, the binary); `macdeployqt` copies Qt, the plugins and the QML modules into it; `vpk pack` adds the updater and makes the packages; the finished app comes out of vpk's portable zip into the DMG. `smoke.sh` checks that the DMG is unsigned or notarized, mounts it, checks the signature, that no library points outside the bundle, that the updater is in place, and that the demo starts and runs for 8 s on the offscreen platform.
 
@@ -270,24 +282,29 @@ To make a self-signed certificate (`openssl` on any machine): a key and an X.509
 
 **On a Mac by hand** (the Mac mini, or a laptop): Rust, `brew install icu4c sccache dotnet@10` (and `DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec`; vpk 1.3.39-g8d2844f needs the .NET 10 runtime), Qt 6.12.0 from Qt's builds (`aqt install-qt mac desktop 6.12.0 clang_64 -m qtwebengine qtpdf qtwebchannel qtpositioning qtmultimedia qtshadertools`; Homebrew's qtwebengine does not match its qtdeclarative), `dotnet tool install -g vpk --version 1.3.39-g8d2844f`, `python3 -m venv ~/.local/share/hyperbox-tools && ~/.local/share/hyperbox-tools/bin/pip install dmgbuild` and that venv's `bin` on `PATH`, then `QMAKE=~/Qt/6.12.0/macos/bin/qmake HYPERBOX_VERSION=0.0.1-dev packaging/macos/build.sh` (vpk refuses a version below 0.0.1, so the workspace's `0.0.0-dev` placeholder does not work here). The DMG is in `dist/macos/`. A dev build runs without a DMG: `python3 tools/hb.py run` makes the dev app bundle (`target/debug/Hyperbox Devel.app`) and starts it.
 
-Intel Macs: the matrix takes a second entry (`arch: x86_64`, a `macos-15-intel` runner; the channel and the file names follow `uname -m`); off until there is a tester.
+**Intel Macs** (`HYPERBOX_MAC_ARCH=x86_64`, built on Apple silicon). Qt's macOS frameworks hold both architectures, and `build.sh` keeps the one it builds (`lipo -thin`); Rust builds with `--target x86_64-apple-darwin`. Homebrew has no Intel macOS bottles any more, so the ICU comes from `packaging/macos/icu.sh`: ICU 79.1 from its source release (SHA-256 pinned), built static for x86_64 under Rosetta (about 10 min, once; the Mac mini keeps it in `~/hyperbox-icu/79.1-x86_64`, GitHub's Macs in the Actions cache). The Mac needs Rosetta (`softwareupdate --install-rosetta --agree-to-license`; the Mac mini has it since 2026-12-17), and `smoke.sh` starts the Intel app under it.
 
 ## Windows
 
-The Windows release builds on Linux (docs/adr/0028); no Windows machine is necessary. The release workflow's `build-windows` job runs it on an `ubuntu-latest` runner (Qt for Linux for the tools, `packaging/windows/cross-setup.sh` for Qt for Windows, cached between runs). `packaging/windows/build.sh` makes, in `dist/windows/`:
+The Windows release builds on Linux (docs/adr/0028); no Windows machine is necessary. It builds for x64 and, as a beta, for ARM64 (`HYPERBOX_WIN_ARCH=x86_64` or `arm64`; `<arch>` below). The release workflow's `build-windows` job (a matrix of the two) runs it on an `ubuntu-latest` runner (Qt for Linux for the tools, `packaging/windows/cross-setup.sh` for Qt for Windows, cached between runs). sccache keeps the compiled Rust and C++ in the GitHub Actions cache, and the job caches cargo-xwin's MSVC CRT and Windows SDK (`~/.cache/cargo-xwin`): without the two caches the job took 44 min (a 15 min download from Microsoft and a 27 min compile). `packaging/windows/build.sh` makes, in `dist/windows/`:
 
-- `Hyperbox-<version>-windows-x86_64-Setup.exe`: the installer. It installs for the person only (`%LocalAppData%\Hyperbox`, no administrator), installs the Microsoft C++ runtime when the PC lacks it, and adds a Start menu and a desktop shortcut.
-- The portable zip, the full package and `releases.windows-x86_64.json`: the app's own updates (Velopack), as on Linux and macOS. The channel is `windows-x86_64`.
+- `Hyperbox-<version>-windows-<arch>-Setup.exe`: the installer. It installs for the person only (`%LocalAppData%\Hyperbox`, no administrator), installs the Microsoft C++ runtime when the PC lacks it, and adds a Start menu and a desktop shortcut.
+- `Hyperbox-<version>-windows-<arch>-Portable.zip`: the same app with no install. Unzip it anywhere and start `Hyperbox.exe`; it updates itself in its folder. The Microsoft C++ runtime DLLs are in the app folder (`packaging/windows/vc-runtime.py`, from Visual Studio's CRT redist), so it starts on a PC that does not have the runtime. The mail and settings are in the same place as for an installed Hyperbox.
+- The full package and `releases.windows-<arch>.json`: the app's own updates (Velopack), as on Linux and macOS. The channel is `windows-<arch>`.
 - `dist/symbols/hyperbox.pdb`: the line tables, for the symbol upload.
 
-**On a Linux machine by hand** (agent-env has it all): `clang`, `lld` and LLVM's tools (`apt install clang lld llvm`), `7z`, Rust from rustup, the .NET 10 SDK and `dotnet tool install -g vpk --version 1.3.39-g8d2844f`, then once `packaging/windows/cross-setup.sh ~/Qt/6.12.0/gcc_64` (the Linux Qt of the same version; it makes `~/qt-win`: Qt for Windows, `qmake-cross`, `env.sh`), then `HYPERBOX_VERSION=0.0.1-dev packaging/windows/build.sh`. A debug build for a quick look: `source ~/qt-win/env.sh && cargo xwin build --target x86_64-pc-windows-msvc -p hyperbox --bin hyperbox`, then `packaging/windows/deploy.py target/x86_64-pc-windows-msvc/debug/hyperbox.exe ~/qt-win/msvc2022_64 <folder>`, and copy the folder to the PC.
+**On a Linux machine by hand** (agent-env has it all): `clang`, `lld` and LLVM's tools (`apt install clang lld llvm`), `7z`, Rust from rustup, the .NET 10 SDK and `dotnet tool install -g vpk --version 1.3.39-g8d2844f`, then once `packaging/windows/cross-setup.sh ~/Qt/6.12.0/gcc_64` (the Linux Qt of the same version; it makes `~/qt-win`: Qt for Windows, `qmake-cross`, `env.sh`; with `HYPERBOX_WIN_ARCH=arm64`, `~/qt-win-arm64`), then `HYPERBOX_VERSION=0.0.1-dev packaging/windows/build.sh` (the same `HYPERBOX_WIN_ARCH`). A debug build for a quick look: `source ~/qt-win/env.sh && cargo xwin build --target x86_64-pc-windows-msvc -p hyperbox --bin hyperbox`, then `packaging/windows/deploy.py target/x86_64-pc-windows-msvc/debug/hyperbox.exe ~/qt-win/msvc2022_64 <folder>`, and copy the folder to the PC.
+
+**ARM64 (beta).** The same scripts with Qt's `msvc2022_arm64` build (`~/qt-win-arm64`) and Rust's `aarch64-pc-windows-msvc`; Setup.exe installs `vcredist143-arm64`. Qt for ARM64 ships no `d3dcompiler_47.dll` (Windows has it) and no software OpenGL. ring compiles its ARM64 code with plain clang, not clang-cl, and plain clang reads cargo-xwin's `/imsvc <dir>` as a file: the ARM64 `env.sh` puts a `clang` first on PATH that passes `-isystem <dir>` instead (`cross-setup.sh`). It is a beta because no one has run it on an ARM device yet: every file is ARM64 and the package names `win-arm64` (checked with `llvm-readobj`), but there is no ARM Windows machine or VM to start it on.
+
+**Usage data from test runs**: a build with a pre-release version (`0.0.1-dev`, `0.0.4-windows.1`) marks its events `internal` by itself (docs/adr/0026). The test PC or VM also sets `setx HYPERBOX_ANALYTICS_INTERNAL 1` once (it applies to programs started after it), so a test of a real release Setup.exe there is internal too.
 
 **Signing**: the `release` environment holds the certificate as `WINDOWS_CERTIFICATE_PFX` (a base64 PKCS #12) and `WINDOWS_CERTIFICATE_PASSWORD`; vpk signs every file and `Setup.exe` with it (`packaging/windows/sign.sh`, osslsigncode, with a timestamp). Without them the release is unsigned and the job warns. Now it is Hyperbox's self-signed certificate (2026-12-16; the key is also on agent-env in `/root/.config/hyperbox-signing`): every file carries a signature, but no PC trusts its root, so SmartScreen still warns before the first start ("Windows protected your PC", More info, Run anyway). A trusted certificate (SignPath Foundation, or Certum's open-source certificate) replaces the two secrets.
 
-**The oldest Windows**: Windows 10 1903 (64-bit), for the system's ICU.
+**The oldest Windows**: Windows 10 1903 (64-bit), for the system's ICU; ARM64: Windows 11.
 
 ## Not in this release
 
 - A screen for updates (Settings › About, "Restart to update"): no artboard yet. The AppImage updates without asking.
 - A trusted Windows signing certificate.
-- Intel Macs.
+- A run test of the Windows ARM64 build on an ARM device (it ships as a beta).

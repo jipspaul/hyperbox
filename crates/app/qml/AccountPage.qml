@@ -103,6 +103,8 @@ SettingsPage {
     signal colorChosen(int tone)
     // An icon from the library; "" for the first letter.
     signal iconChosen(string name)
+    // "Show in Unified Inbox" turned on or off (`account.unified`).
+    signal unifiedToggled(bool on)
     // Sending (AccountSending): the name people see, an alias added, renamed or removed, a
     // signature, Gmail's list.
     signal senderNameSaved(string name)
@@ -277,6 +279,18 @@ SettingsPage {
                     iconLabel: root.iconLabel(root.account.icon ?? "")
                     search: root.iconSearch
                     onChosen: name => root.iconChosen(name)
+                }
+            }
+            SettingRow {
+                visible: root.accounts.length > 1
+                title: qsTr("Show in Unified Inbox")
+                description: qsTr("When this is off, the account’s mail is not in the all-account mailboxes, their counts or new-mail notifications.")
+                Switch {
+                    objectName: "accountUnifiedSwitch"
+                    text: qsTr("Show %1 in Unified Inbox").arg(root.account.name)
+                    hideLabel: true
+                    checked: root.account.unified ?? true
+                    onToggled: root.unifiedToggled(checked)
                 }
             }
         }

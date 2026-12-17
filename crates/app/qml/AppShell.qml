@@ -1939,7 +1939,7 @@ AppFrame {
         id: mailboxEmpty
         EmptyState {
             readonly property int othersUnread: root.scopeAccount && !root.singleAccount
-                ? root.nav.unified - root.scopeAccount.unread : 0
+                ? root.nav.unified - (root.scopeAccount.unified === false ? 0 : root.scopeAccount.unread) : 0
             readonly property string since: root.syncedAt > 0
                 ? new Date(root.syncedAt).toLocaleTimeString(Format.locale, Locale.ShortFormat) : ""
             // The key "" is a folder: setMailbox sets it before the folder's name.

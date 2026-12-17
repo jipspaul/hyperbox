@@ -28,8 +28,9 @@ REPO="daedlock/hyperbox"
 APP_ID="email.hyperbox.Hyperbox"
 # The first version whose AppImage has `--register`. An older one starts the whole app with it.
 REGISTER_SINCE="0.1.2"
-# The AppImage is built on Ubuntu 22.04.
+# The AppImage is built on Ubuntu 22.04 (x86_64) and Ubuntu 24.04 (aarch64: Qt's build needs it).
 GLIBC_MIN="2.35"
+GLIBC_MIN_AARCH64="2.39"
 # The line that the app writes in a desktop entry it owns (crates/app/src/appimage.rs).
 MARKER="X-Hyperbox-AppImage=true"
 
@@ -688,8 +689,12 @@ main() {
     case "$(uname -m)" in
         x86_64 | amd64) arch=x86_64 ;;
         aarch64 | arm64) arch=aarch64 ;;
-        *) err "Hyperbox has no build for $(uname -m)." "It runs on x86_64 Linux and Apple silicon Macs. Tell us what you use: https://github.com/$REPO/issues" ;;
+        *) err "Hyperbox has no build for $(uname -m)." "It runs on x86_64 and aarch64 Linux and on Macs. Tell us what you use: https://github.com/$REPO/issues" ;;
     esac
+    # A shell under Rosetta says x86_64 on Apple silicon: the hardware gets the native build.
+    if [ "$os" = macos ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
+        arch=aarch64
+    fi
     if [ "$(id -u)" = 0 ]; then
         err "Do not run this as root: Hyperbox installs for your user." \
             "Run it again as yourself, without sudo. It asks before it uses sudo."
@@ -708,16 +713,16 @@ main() {
     esac
 }
 
-# macOS: the DMG of the release (Apple silicon), checked against SHA256SUMS, mounted, and its
-# Hyperbox.app copied to /Applications (or ~/Applications when /Applications is not yours), with
+# macOS: the DMG of the release for the Mac's architecture, checked against SHA256SUMS, mounted,
+# and its Hyperbox.app copied to /Applications (or ~/Applications when /Applications is not yours), with
 # ~/.local/bin/hyperbox linked to the binary. The app then updates itself. As on Linux, it looks
 # only at that Hyperbox.app: an older one is updated, the same one repaired (its signature checked,
 # nothing downloaded), a newer one left as it is.
 macos_main() {
-    if [ "$arch" != aarch64 ]; then
-        err "Hyperbox for Intel Macs is not out yet; it runs on Apple silicon." \
-            "Follow the releases: https://github.com/$REPO/releases"
-    fi
+    case "$arch" in
+        aarch64) dmg_arch=arm64 ;;
+        *) dmg_arch=x86_64 ;;
+    esac
     if [ -w /Applications ]; then apps_dir=/Applications; else apps_dir="$HOME/Applications"; fi
     apps_dir=$(dir_path HYPERBOX_INSTALL_DIR "${HYPERBOX_INSTALL_DIR:-$apps_dir}") || exit 1
     app="$apps_dir/Hyperbox.app"
@@ -753,7 +758,7 @@ macos_install() {
         fi
         err "Cannot download the list of files from $releases." "Check your network, then run this again."
     fi
-    find_asset macos-arm64 dmg
+    find_asset "macos-$dmg_arch" dmg
     macos_check_installed
 
     [ -z "$installed" ] || [ "$installed" != "$release_version" ] || spin_start "Checking the installed copy"
@@ -876,10 +881,7 @@ macos_uninstall() {
 }
 
 linux_main() {
-    if [ "$arch" != x86_64 ]; then
-        err "Hyperbox for ARM Linux (aarch64) is not out yet; it is coming." \
-            "Follow the releases: https://github.com/$REPO/releases"
-    fi
+    [ "$arch" = x86_64 ] || GLIBC_MIN=$GLIBC_MIN_AARCH64
     data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
     config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
     install_dir=$(dir_path HYPERBOX_INSTALL_DIR "${HYPERBOX_INSTALL_DIR:-$HOME/Applications}") || exit 1

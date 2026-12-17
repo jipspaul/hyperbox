@@ -79,6 +79,13 @@ pub trait Platform: Sync {
     /// What About and a report call a release install that updates itself.
     fn install_label(&self) -> &'static str;
 
+    /// The system, as usage data names it (docs/adr/0026).
+    fn analytics_os(&self) -> hyperbox_analytics::Os;
+
+    /// A release install that updates itself, as usage data names it: the AppImage, the app
+    /// bundle from the DMG, the Setup.exe install.
+    fn analytics_install(&self) -> hyperbox_analytics::Install;
+
     /// The path that starts Hyperbox from outside (the agents' command in Settings › AI). This
     /// binary unless the install has a better entry point; neither is on PATH for sure.
     fn executable(&self) -> String {
@@ -139,8 +146,9 @@ pub trait Platform: Sync {
     }
 
     /// This process's memory in MB, as the system counts it for the person: the proportional
-    /// set (PSS) on Linux, the physical footprint (what Activity Monitor shows) on macOS. None
-    /// where the system does not tell it.
+    /// set (PSS) on Linux, the physical footprint (what Activity Monitor shows) on macOS, the
+    /// private working set (what Task Manager shows) on Windows. None where the system does not
+    /// tell it.
     fn memory_mb(&self) -> Option<u64> {
         None
     }
