@@ -60,6 +60,28 @@ pub struct SqliteStore {
 }
 
 impl SqliteStore {
+    /// Mail still kept from each sender, per account. Trash and drafts do not count.
+    /// This is a sender count, not a claim that every message belongs to one list.
+    pub fn subscription_sender_counts(&self) -> Result<Vec<(i64, String, u32)>> {
+        let mut query = self
+            .conn
+            .prepare(
+                "SELECT m.account, lower(trim(json_extract(m.sender, '$.email'))), count(*)
+             FROM messages m
+             WHERE m.draft = 0 AND NOT EXISTS (
+                 SELECT 1 FROM message_folders mf
+                 JOIN folders f ON f.id = mf.folder
+                 WHERE mf.message = m.id AND f.role = 'trash')
+             GROUP BY m.account, lower(trim(json_extract(m.sender, '$.email')))",
+            )
+            .db()?;
+        query
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .db()?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .db()
+    }
+
     /// A bounded page of saved, non-draft messages, newest local id first.
     pub fn subscription_candidates(
         &self,

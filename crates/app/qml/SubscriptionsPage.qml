@@ -15,12 +15,38 @@ SettingsPage {
     property string feedback: ""
     readonly property var accounts: JSON.parse(MailService.accountsJson)
     readonly property var rows: JSON.parse(backend.rowsJson).filter(r => accounts.some(a => a.id === r.account))
+    readonly property var mailState: JSON.parse(backend.mailJson)
     readonly property var filtered: rows.filter(r => (accountFilter.value === "all" || String(r.account) === accountFilter.value)
+        && (mailFilter.value === "all" || (savedMail(r) !== null
+            && (mailFilter.value === "with" ? savedMail(r) > 0 : savedMail(r) === 0)))
         && (r.identity + " " + r.sender + " " + r.address).toLowerCase().includes(search.text.trim().toLowerCase()))
     readonly property alias scanDialog: scanDialog
     readonly property alias actionDialog: actionDialog
     readonly property alias search: search
+    readonly property alias accountFilter: accountFilter
+    readonly property alias mailFilter: mailFilter
     signal emailRequested(string link, string address)
+
+    function savedMail(row) {
+        if (mailState.counts === null) return null
+        // Match SQLite's ASCII-only lower().
+        const sender = row.sender.trim().replace(/[A-Z]/g, c => c.toLowerCase())
+        return mailState.counts[String(row.account) + "\n" + sender] ?? 0
+    }
+    function showAll() {
+        search.clearQuery()
+        accountFilter.value = "all"
+        mailFilter.value = "all"
+    }
+    function refreshMail() { if (visible && backend.ready) backend.refresh() }
+    onVisibleChanged: refreshMail()
+    onBackendChanged: refreshMail()
+    Component.onCompleted: refreshMail()
+    Connections {
+        target: root.backend
+        function onReadyChanged() { root.refreshMail() }
+        function onRowsJsonChanged() { root.refreshMail() }
+    }
 
     function askScan(restart) {
         restartScan = restart
@@ -75,8 +101,8 @@ SettingsPage {
     }
 
     SettingGroup {
-        title: qsTr("Detected lists · %1").arg(root.rows.length)
-        subtitle: qsTr("A detected list is not proof of an active subscription. Opening a site or preparing an email does not confirm that you are unsubscribed.")
+        title: qsTr("Remembered lists · %1").arg(root.rows.length)
+        subtitle: qsTr("Deleting mail does not remove a remembered list or unsubscribe you. Mail counts are by sender and account, excluding Trash; several lists can share a sender.")
         SearchField {
             id: search
             objectName: "subscriptionSearch"
@@ -85,20 +111,74 @@ SettingsPage {
             placeholderText: qsTr("Search subscriptions")
             kbd: ""
         }
-        Select {
-            id: accountFilter
+        GridLayout {
             Layout.fillWidth: true
+            Layout.fillHeight: false
             Layout.bottomMargin: 16
-            label: qsTr("Account")
-            options: [{value: "all", label: qsTr("All accounts")}].concat(root.accounts.map(a => ({value: String(a.id), label: a.address})))
-            value: "all"
-            onActivated: v => value = v
+            columns: root.narrow ? 1 : 2
+            columnSpacing: 12
+            rowSpacing: 12
+            Select {
+                id: accountFilter
+                Layout.fillWidth: true
+                label: qsTr("Account")
+                options: [{value: "all", label: qsTr("All accounts")}].concat(root.accounts.map(a => ({value: String(a.id), label: a.address})))
+                value: "all"
+                onActivated: v => value = v
+            }
+            Select {
+                id: mailFilter
+                objectName: "subscriptionMailFilter"
+                Layout.fillWidth: true
+                label: qsTr("Mail from sender")
+                options: [
+                    {value: "all", label: qsTr("All remembered lists")},
+                    {value: "with", label: qsTr("With mail")},
+                    {value: "without", label: qsTr("Without mail")}
+                ]
+                value: "all"
+                onActivated: v => value = v
+            }
+        }
+        GridLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: false
+            Layout.bottomMargin: 16
+            columns: root.narrow ? 1 : 3
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("%1 of %2 lists").arg(root.filtered.length).arg(root.rows.length)
+                style: Theme.text.row
+                color: Theme.fgSubtle
+            }
+            Button {
+                Layout.fillWidth: root.narrow
+                objectName: "subscriptionShowAll"
+                text: qsTr("Show all lists")
+                onClicked: root.showAll()
+            }
+            Button {
+                Layout.fillWidth: root.narrow
+                text: qsTr("Refresh counts")
+                enabled: root.backend.ready
+                onClicked: root.backend.refresh()
+            }
+        }
+        Label {
+            Layout.fillWidth: true
+            Layout.bottomMargin: 12
+            visible: root.mailState.error !== ""
+            text: root.mailState.error
+            textFormat: Text.PlainText
+            wrapMode: Text.WordWrap
+            style: Theme.text.row
+            color: Theme.danger
         }
         SettingCard {
             visible: root.filtered.length === 0
             SettingRow {
                 title: root.rows.length ? qsTr("No matching subscriptions") : qsTr("No subscriptions detected yet")
-                description: root.rows.length ? qsTr("Try another search or account.") : qsTr("Choose Scan mail to inspect saved messages. No unsubscribe links are opened during a scan.")
+                description: root.rows.length ? qsTr("Choose Show all lists to clear the filters. Remembered lists are kept even when their mail is deleted.") : qsTr("Choose Scan mail to inspect saved messages. No unsubscribe links are opened during a scan.")
             }
         }
         Repeater {
@@ -114,6 +194,9 @@ SettingsPage {
                         Layout.fillWidth: true
                         text: qsTr("From: %1\nAccount: %2\nLast received: %3").arg(card.modelData.sender)
                             .arg(card.modelData.address).arg(new Date(card.modelData.last_seen * 1000).toLocaleDateString(Qt.locale(), Locale.ShortFormat))
+                            + "\n" + (root.savedMail(card.modelData) === null ? qsTr("Mail count unavailable")
+                                : root.savedMail(card.modelData) === 0 ? qsTr("No mail outside Trash · list remembered")
+                                : qsTr("%n message(s) from this sender outside Trash", "", root.savedMail(card.modelData)))
                         textFormat: Text.PlainText
                         wrapMode: Text.WrapAnywhere
                         style: Theme.text.row

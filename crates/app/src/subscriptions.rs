@@ -9,6 +9,7 @@ pub mod qobject {
         #[qml_element]
         #[qml_singleton]
         #[qproperty(QString, rows_json, READ, NOTIFY, cxx_name = "rowsJson")]
+        #[qproperty(QString, mail_json, READ, NOTIFY, cxx_name = "mailJson")]
         #[qproperty(QString, status, READ, NOTIFY)]
         #[qproperty(bool, busy, READ, NOTIFY)]
         #[qproperty(bool, ready, READ, NOTIFY)]
@@ -18,6 +19,8 @@ pub mod qobject {
         fn scan(self: Pin<&mut Subscriptions>, restart: bool);
         #[qinvokable]
         fn cancel(self: &Subscriptions);
+        #[qinvokable]
+        fn refresh(self: Pin<&mut Subscriptions>);
     }
     impl cxx_qt::Initialize for Subscriptions {}
     impl cxx_qt::Threading for Subscriptions {}
@@ -42,8 +45,19 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 struct Cache {
+    // A registry, not a view of current mail. Empty scans must not remove remembered lists.
     rows: Vec<Entry>,
     cursors: BTreeMap<i64, i64>,
+}
+
+impl Cache {
+    fn for_scan(&self, restart: bool) -> Self {
+        let mut scan = self.clone();
+        if restart {
+            scan.cursors.clear();
+        }
+        scan
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -60,22 +74,26 @@ struct Entry {
 
 pub struct SubscriptionsRust {
     rows_json: QString,
+    mail_json: QString,
     status: QString,
     busy: bool,
     ready: bool,
     cache: Cache,
     cancel: Arc<AtomicBool>,
+    refresh_epoch: u64,
 }
 
 impl Default for SubscriptionsRust {
     fn default() -> Self {
         Self {
             rows_json: QString::from("[]"),
+            mail_json: QString::from(r#"{"counts":null,"error":""}"#),
             status: QString::default(),
             busy: false,
             ready: false,
             cache: Cache::default(),
             cancel: Arc::new(AtomicBool::new(false)),
+            refresh_epoch: 0,
         }
     }
 }
@@ -243,6 +261,40 @@ impl cxx_qt::Initialize for qobject::Subscriptions {
 }
 
 impl qobject::Subscriptions {
+    fn refresh(mut self: Pin<&mut Self>) {
+        if !self.ready {
+            return;
+        }
+        self.as_mut().rust_mut().refresh_epoch += 1;
+        let epoch = self.refresh_epoch;
+        let qt = self.qt_thread();
+        service().spawn(async move {
+            let result = if service().is_demo() {
+                let counts = service().accounts().first().map(|a| (a.id.0, "news@example.org".into(), 1)).into_iter().collect();
+                Ok(counts)
+            } else {
+                service().store_read(|s| s.subscription_sender_counts()).await
+                    .unwrap_or_else(|| Err(hyperbox_core::contract::Error::Storage("Mail store is unavailable.".into())))
+            };
+            let json = match result {
+                Ok(counts) => {
+                    let counts: BTreeMap<String, u32> = counts.into_iter()
+                        .map(|(account, sender, count)| (format!("{account}\n{}", sender.trim().to_ascii_lowercase()), count))
+                        .collect();
+                    serde_json::json!({"counts":counts,"error":""})
+                }
+                Err(_) => serde_json::json!({"counts":null,"error":"Saved mail counts could not be refreshed. Try again."}),
+            }.to_string();
+            let _ = qt.queue(move |mut q| {
+                if q.refresh_epoch != epoch {
+                    return;
+                }
+                q.as_mut().rust_mut().mail_json = QString::from(json.as_str());
+                q.mail_json_changed();
+            });
+        });
+    }
+
     fn set_status(mut self: Pin<&mut Self>, value: QString) {
         self.as_mut().rust_mut().status = value;
         self.status_changed();
@@ -287,10 +339,7 @@ impl qobject::Subscriptions {
         self.as_mut().set_status(QString::from(""));
         self.cancel.store(false, Ordering::Release);
         let cancel = Arc::clone(&self.cancel);
-        let mut cache = self.cache.clone();
-        if restart {
-            cache.cursors.clear();
-        }
+        let mut cache = self.cache.for_scan(restart);
         let qt = self.qt_thread();
         service().spawn(async move {
             let mut checked = 0;
@@ -358,6 +407,26 @@ impl qobject::Subscriptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_rescan_and_restart_keep_remembered_subscriptions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("subscriptions.json");
+        let raw = b"From: news@example.org\r\nList-Id: News <news.example.org>\r\nList-Unsubscribe: <https://example.org/out>\r\n\r\n";
+        let mut registry = Cache::default();
+        merge(&mut registry, entry(raw, 1, "one@example.org", 2).unwrap());
+        registry.cursors.insert(1, 42);
+        save(&path, &registry).unwrap();
+
+        let rescan = load(&path).unwrap().for_scan(true);
+        assert!(rescan.cursors.is_empty());
+        // All source mail was deleted: the next scan adds no new records.
+        save(&path, &rescan).unwrap();
+        let reopened = load(&path).unwrap();
+        assert_eq!(reopened.rows.len(), 1);
+        assert_eq!(reopened.rows[0].identity, "news.example.org");
+        assert_eq!(reopened.rows[0].website, "https://example.org/out");
+    }
 
     #[test]
     fn destinations_are_manual_and_restricted() {

@@ -25,12 +25,14 @@ Item {
     QtObject {
         id: fake
         property string rowsJson: "[]"
+        property string mailJson: '{"counts":null,"error":""}'
         property string status: ""
         property bool busy: false
         property bool ready: true
         property int scans: 0
         function scan(restart) { scans++; busy = true }
         function cancel() { busy = false; status = "Scan stopped." }
+        function refresh() {}
     }
     SubscriptionsPage {
         id: page
@@ -48,13 +50,53 @@ Item {
         id: driver
         timeout: 10000
         steps: [
-            { what: "demo accounts ready", until: () => page.accounts.length > 0,
+            { what: "demo accounts ready", until: () => page.accounts.length >= 2,
               then: () => {
                   const a = page.accounts[0]
                   fake.rowsJson = JSON.stringify([{account:a.id, address:a.address, identity:"news.example.org",
                       sender:"news@example.org", last_seen:1800000000, website:"https://example.org/out",
-                      email:"mailto:leave@example.org?subject=Unsubscribe"}])
+                      email:"mailto:leave@example.org?subject=Unsubscribe"},
+                      {account:a.id, address:a.address, identity:"offers.example.org", sender:"offers@example.org",
+                       last_seen:1800000000, website:"", email:""},
+                      {account:page.accounts[1].id, address:page.accounts[1].address, identity:"events.example.org",
+                       sender:"events@example.org", last_seen:1800000000, website:"", email:""}])
+                  const counts = {}
+                  counts[String(a.id) + "\nnews@example.org"] = 2
+                  counts[String(page.accounts[1].id) + "\nevents@example.org"] = 1
+                  counts[String(a.id) + "\nnews@Éxample.org"] = 4
+                  fake.mailJson = JSON.stringify({counts:counts, error:""})
+                  test.check(page.savedMail({account:a.id, sender:"NEWS@Éxample.org"}) === 4, "mail filter matches the store's address normalization")
                   test.check(test.opened === 0 && test.drafts === 0, "discovery never opens destinations")
+                  page.mailFilter.value = "with"
+              } },
+            { what: "lists with mail", until: () => page.filtered.length === 2,
+              then: () => page.mailFilter.value = "without" },
+            { what: "remembered list without mail", until: () => page.filtered.length === 1,
+              then: () => {
+                  test.check(page.filtered[0].identity === "offers.example.org", "empty list remains available")
+                  page.accountFilter.value = String(page.accounts[1].id)
+              } },
+            { what: "account and mail filters combine", until: () => page.filtered.length === 0,
+              then: () => {
+                  page.search.text = "missing"
+                  page.showAll()
+              } },
+            { what: "show all resets every filter", until: () => page.filtered.length === 3,
+              then: () => {
+                  test.check(page.search.text === "" && page.accountFilter.value === "all" && page.mailFilter.value === "all", "all filters reset")
+                  fake.mailJson = '{"counts":{},"error":""}'
+                  page.mailFilter.value = "without"
+              } },
+            { what: "deleting all mail retains all lists", until: () => page.filtered.length === 3,
+              then: () => {
+                  test.check(page.rows.length === 3, "mail deletion does not delete the registry")
+                  fake.mailJson = '{"counts":null,"error":"Could not read counts."}'
+              } },
+            { what: "unavailable counts never mean deleted mail", until: () => page.filtered.length === 0,
+              then: () => page.showAll() },
+            { what: "all remembered lists survive a count error", until: () => page.filtered.length === 3,
+              then: () => {
+                  fake.mailJson = '{"counts":{},"error":""}'
                   page.askScan(false)
               } },
             { what: "scan confirmation", until: () => page.scanDialog.opened,
@@ -136,7 +178,10 @@ Item {
               then: () => {
                   test.check(test.opened === 1 && test.drafts === 1, "native detection has no unsubscribe side effects")
                   test.check(page.rows.every(r => r.website === "https://example.org/preferences"), "native parser finds header methods")
-              } }
+                  page.mailFilter.value = "without"
+              } },
+            { what: "native counts can find remembered lists without mail", until: () => page.mailState.counts !== null && page.filtered.length === page.accounts.length - 1,
+               then: () => page.showAll() }
         ]
     }
 }
