@@ -48,9 +48,10 @@ Item {
         unread: qsTr("Unread"),
         starred: qsTr("Starred"),
         files: qsTr("Files"),
-        people: qsTr("People")
+        people: qsTr("People"),
+        subscriptions: qsTr("Subscriptions")
     })
-    readonly property var chips: ["unread", "starred", "files", "people"]
+    readonly property var chips: ["unread", "starred", "files", "people", "subscriptions"]
         .filter(n => only.includes(n))
         .map(n => ({ name: n, label: labels[n] }))
     // "Only unread threads show.", "Only threads from people show.", "Only starred threads from people with files show."
@@ -60,6 +61,7 @@ Item {
             .map(n => n === "unread" ? qsTr("unread") : qsTr("starred"))
         let threads = kinds.length ? qsTr("%1 threads").arg(kinds.join(qsTr(", "))) : qsTr("threads")
         if (only.includes("people")) threads = qsTr("%1 from people").arg(threads)
+        if (only.includes("subscriptions")) threads = qsTr("%1 from saved subscription senders").arg(threads)
         return only.includes("files") ? qsTr("Only %1 with files show.").arg(threads) : qsTr("Only %1 show.").arg(threads)
     }
 
@@ -103,7 +105,12 @@ Item {
     onDisplayChanged: apply()
     Component.onCompleted: {
         dayStarts()
+        model.setSubscriptionSenders(Subscriptions.rowsJson)
         apply()
+    }
+    Connections {
+        target: Subscriptions
+        function onRowsJsonChanged() { options.model.setSubscriptionSenders(Subscriptions.rowsJson) }
     }
     function apply() {
         const v = pane.listView
@@ -158,6 +165,13 @@ Item {
         oneAccount: options.oneAccount
         recipients: options.recipients
         modified: options.modified
+        subscriptionsVisible: true
+        subscriptionsEnabled: Subscriptions.ready || options.only.includes("subscriptions")
+        subscriptionsHint: !Subscriptions.ready
+            ? (Subscriptions.status || qsTr("Loading saved subscriptions…"))
+            : JSON.parse(Subscriptions.rowsJson).length === 0
+                ? qsTr("No saved subscriptions yet. Scan mail in Settings → Subscriptions.")
+                : qsTr("Matches saved senders in this mailbox, on this computer. Lists sharing a sender appear together.")
         onDensityChanged: v => options.densityRequested(v)
         onPreviewsChanged: on => options.previewsRequested(on)
         onGroupChanged: v => options.setGroup(v)

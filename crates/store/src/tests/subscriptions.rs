@@ -1,4 +1,41 @@
 use super::*;
+use hyperbox_core::contract::query::{Query, State, Term};
+
+#[test]
+fn subscription_filter_matches_sender_and_account_with_other_filters() {
+    let mut f = fixture();
+    let other = f.store.add_account(&imap_account(2)).unwrap();
+    for (account, remote, sender, seen) in [
+        (f.account, "news", "News@Example.org", false),
+        (f.account, "read", "news@example.org", true),
+        (f.account, "different", "other@example.org", false),
+        (other, "wrong-account", "news@example.org", false),
+        (other, "other-news", "digest@example.org", false),
+    ] {
+        let mut meta = message(account, remote);
+        meta.from = person("Sender", sender);
+        meta.flags.seen = seen;
+        f.add_with(&meta, "hello");
+    }
+    let filter = Term::SubscriptionSenders(vec![
+        (f.account, "news@example.org".into()),
+        (other, "digest@example.org".into()),
+    ]);
+    let query = Query::default().and(filter).and(Term::Is(State::Unread));
+    let mut ids: Vec<_> = f
+        .rows(&query)
+        .iter()
+        .flat_map(|row| f.store.thread(row.id).unwrap())
+        .map(|(message, _)| message.remote_id)
+        .collect();
+    ids.sort();
+    assert_eq!(ids, vec!["news", "other-news"]);
+    assert_eq!(f.store.count(&query).unwrap().threads, 2);
+    assert!(
+        f.rows(&Query::default().and(Term::SubscriptionSenders(vec![])))
+            .is_empty()
+    );
+}
 
 #[test]
 fn subscription_mail_counts_follow_trash_and_deletion_without_crossing_accounts() {

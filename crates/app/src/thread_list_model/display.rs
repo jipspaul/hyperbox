@@ -25,6 +25,7 @@ pub(super) struct Filters {
     pub starred: bool,
     pub files: bool,
     pub people: bool,
+    pub subscriptions: bool,
 }
 
 impl Filters {
@@ -37,6 +38,7 @@ impl Filters {
                 "starred" => filters.starred = true,
                 "files" => filters.files = true,
                 "people" => filters.people = true,
+                "subscriptions" => filters.subscriptions = true,
                 _ => {}
             }
         }
@@ -44,7 +46,7 @@ impl Filters {
     }
 
     pub fn any(self) -> bool {
-        self.unread || self.starred || self.files || self.people
+        self.unread || self.starred || self.files || self.people || self.subscriptions
     }
 
     pub fn apply(self, mut query: Query) -> Query {

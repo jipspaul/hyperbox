@@ -43,6 +43,8 @@ pub enum Term {
     Before(Timestamp),
     /// One Account only (set by the UI, not typed).
     Account(AccountId),
+    /// Locally remembered sender addresses, paired with the account in which they were detected.
+    SubscriptionSenders(Vec<(AccountId, String)>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

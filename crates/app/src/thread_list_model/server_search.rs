@@ -75,7 +75,9 @@ fn remote_filters(query: &Query, folders: &[hyperbox_core::contract::model::Fold
         Term::In(FolderRef::Name(name)) => {
             folders.iter().any(|f| f.name.eq_ignore_ascii_case(name))
         }
-        Term::Is(State::Unread | State::Starred | State::Automated) | Term::Account(_) => true,
+        Term::Is(State::Unread | State::Starred | State::Automated)
+        | Term::Account(_)
+        | Term::SubscriptionSenders(_) => true,
         _ => false,
     };
     Query {
@@ -400,7 +402,7 @@ impl qobject::ThreadListModel {
         let Some(query) = self.view.search.clone() else {
             return;
         };
-        let query = self.view.only.apply(query);
+        let query = self.view.apply_filters(query);
         let generation = self.generation;
         let number = self.started + 1;
         self.as_mut().rust_mut().started = number;

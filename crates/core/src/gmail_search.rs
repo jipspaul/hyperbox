@@ -85,6 +85,11 @@ pub fn gmail_query(query: &Query) -> Result<String> {
                     "Select the account before searching Gmail.".into(),
                 ));
             }
+            Term::SubscriptionSenders(_) => {
+                return Err(Error::Invalid(
+                    "Subscription senders can only be filtered on this computer.".into(),
+                ));
+            }
         };
         parts.push(if clause.negated {
             format!("-{term}")

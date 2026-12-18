@@ -213,6 +213,10 @@ pub mod qobject {
         #[cxx_name = "setDisplay"]
         fn set_display(self: Pin<&mut ThreadListModel>, group: &QString, filters: &QString);
 
+        #[qinvokable]
+        #[cxx_name = "setSubscriptionSenders"]
+        fn set_subscription_senders(self: Pin<&mut ThreadListModel>, rows: &QString);
+
         /// The local starts of today, yesterday, this week and last week (Unix seconds), for
         /// the date groups. QML sets them, and again after midnight.
         #[qinvokable]
@@ -447,6 +451,7 @@ struct View {
     search: Option<Query>,
     /// "Show only" (View options).
     only: display::Filters,
+    subscription_senders: Vec<(AccountId, String)>,
 }
 
 impl View {
@@ -514,7 +519,16 @@ impl View {
 
     /// The store query with the "Show only" filters.
     fn query(&self, store: &dyn Store) -> hyperbox_core::contract::Result<Query> {
-        Ok(self.only.apply(self.query_all(store)?))
+        Ok(self.apply_filters(self.query_all(store)?))
+    }
+
+    fn apply_filters(&self, query: Query) -> Query {
+        let query = self.only.apply(query);
+        if self.only.subscriptions {
+            query.and(Term::SubscriptionSenders(self.subscription_senders.clone()))
+        } else {
+            query
+        }
     }
 
     /// The store query of the whole mailbox or search. A mailbox needs the Account's Folders
@@ -1218,6 +1232,43 @@ impl qobject::ThreadListModel {
             self.as_mut().clear_server_search();
         }
         self.reload();
+    }
+
+    fn set_subscription_senders(mut self: Pin<&mut Self>, rows: &QString) {
+        #[derive(serde::Deserialize)]
+        struct Sender {
+            account: i64,
+            sender: String,
+        }
+        let rows: Vec<Sender> = match serde_json::from_str(&rows.to_string()) {
+            Ok(rows) => rows,
+            Err(error) => {
+                eprintln!("Could not read subscription senders: {error}");
+                return;
+            }
+        };
+        let mut senders: Vec<_> = rows
+            .into_iter()
+            .map(|r| (AccountId(r.account), r.sender.trim().to_ascii_lowercase()))
+            .filter(|(_, sender)| !sender.is_empty())
+            .collect();
+        senders.sort();
+        senders.dedup();
+        if self.view.subscription_senders == senders {
+            return;
+        }
+        self.as_mut().rust_mut().view.subscription_senders = senders;
+        if self.view.only.subscriptions {
+            let mut rust = self.as_mut().rust_mut();
+            rust.generation += 1;
+            rust.more = false;
+            rust.kept.clear();
+            self.as_mut().clear_checked();
+            if self.searching {
+                self.as_mut().clear_server_search();
+            }
+            self.reload();
+        }
     }
 
     fn set_day_starts(

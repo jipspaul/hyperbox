@@ -25,6 +25,9 @@ Popover {
     property bool recipients: false
     // This mailbox's view is not its default (Group by none, no filter).
     property bool modified: false
+    property bool subscriptionsVisible: false
+    property bool subscriptionsEnabled: true
+    property string subscriptionsHint: ""
 
     signal densityChanged(string value)
     signal previewsChanged(bool on)
@@ -192,6 +195,23 @@ Popover {
                 ToggleChip { objectName: "onlyStarred"; name: "starred"; iconName: "star"; text: qsTr("Starred") }
                 ToggleChip { objectName: "onlyFiles"; name: "files"; iconName: "paperclip"; text: qsTr("Files") }
                 ToggleChip { objectName: "onlyPeople"; name: "people"; iconName: "people"; text: qsTr("People") }
+                ToggleChip {
+                    objectName: "onlySubscriptions"
+                    visible: root.subscriptionsVisible
+                    enabled: root.subscriptionsEnabled
+                    name: "subscriptions"
+                    iconName: "list"
+                    text: qsTr("Subscriptions")
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: root.subscriptionsVisible && root.subscriptionsHint !== ""
+                text: root.subscriptionsHint
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                style: Theme.text.caption
+                color: Theme.fgSubtle
             }
         }
     }

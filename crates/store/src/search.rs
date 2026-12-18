@@ -343,6 +343,10 @@ impl Test {
             Term::HasAttachment => Forms::same("m.has_attachments = 1", None),
             Term::After(t) => Forms::same("m.date >= ?", Some(Value::Integer(*t))),
             Term::Before(t) => Forms::same("m.date < ?", Some(Value::Integer(*t))),
+            Term::SubscriptionSenders(senders) => Forms::same(
+                "EXISTS (SELECT 1 FROM json_each(?) s WHERE json_extract(s.value, '$[0]') = m.account AND json_extract(s.value, '$[1]') = lower(trim(json_extract(m.sender, '$.email'))))",
+                Some(Value::Text(serde_json::json!(senders).to_string())),
+            ),
             // The `+` keeps the planner off the account indexes in a probe: it looks one
             // Thread's Messages up by `m.thread`, and an account index would read every
             // Message of the account for each probed Thread (seconds on a real store).

@@ -82,6 +82,11 @@ pub(crate) fn criteria(query: &Query, gmail: bool) -> Result<Command> {
                     "Select an account before searching its server.".into(),
                 ));
             }
+            Term::SubscriptionSenders(_) => {
+                return Err(Error::Rejected(
+                    "Subscription senders can only be filtered on this computer.".into(),
+                ));
+            }
             Term::In(_) => unreachable!(),
         };
     }
