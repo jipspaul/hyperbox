@@ -123,7 +123,7 @@ Item {
     property string fixing
     // Something here wants the keyboard: Esc and the mail's keys stay here.
     readonly property bool busy: adding || removeDialog.visible || agentPage.removeDialog.visible
-        || stack.currentItem === bookingPage && bookingPage.busy
+        || stack.currentItem === bookingPage && bookingPage.busy || subscriptionsPage.busy
 
     // For the tests.
     readonly property alias themeControl: themeControl
@@ -148,7 +148,8 @@ Item {
     readonly property alias connectPage: connectPage
     readonly property alias commandPage: commandPage
     readonly property alias snippetSettings: snippetSettings
-    readonly property var sectionPages: [generalPage, appearancePage, accountsPage, notificationsPage, privacyPage, bookingPage, aiPage, advancedPage, aboutPage]
+    readonly property var sectionPages: [generalPage, appearancePage, accountsPage, notificationsPage, privacyPage, subscriptionsPage, bookingPage, aiPage, advancedPage, aboutPage]
+    signal subscriptionEmail(string link, string address)
 
     // An account was added from Settings, with the calendars it connected.
     signal added(string name, var calendars)
@@ -1267,6 +1268,15 @@ Item {
         } else if (category === "booking") {
             bookingPrefs.notify = String(bookingPrefs.value("notify", true)) === "true"
         }
+    }
+
+    SubscriptionsPage {
+        id: subscriptionsPage
+        visible: false
+        radius: root.island ? Theme.radiusMd : 0
+        back: root.narrow ? qsTr("Settings") : ""
+        onBackClicked: root.showList()
+        onEmailRequested: (link, address) => root.subscriptionEmail(link, address)
     }
 
     Section {

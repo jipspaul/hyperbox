@@ -60,6 +60,28 @@ pub struct SqliteStore {
 }
 
 impl SqliteStore {
+    /// A bounded page of saved, non-draft messages, newest local id first.
+    pub fn subscription_candidates(
+        &self,
+        account: AccountId,
+        before: i64,
+    ) -> Result<Vec<(i64, String, i64)>> {
+        let mut query = self
+            .conn
+            .prepare(
+                "SELECT id, remote_id, date FROM messages
+             WHERE account = ?1 AND draft = 0 AND id < ?2 ORDER BY id DESC LIMIT 100",
+            )
+            .db()?;
+        query
+            .query_map(params![account.0, before], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .db()?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .db()
+    }
+
     /// Opens the database file at `path`, makes it when it is not there, and brings its schema
     /// up to date.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {

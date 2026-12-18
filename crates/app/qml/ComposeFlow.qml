@@ -529,6 +529,15 @@ Item {
         const fields = mailtoFields(link)
         open("new", -1, fields.to, fields, "", "link")
     }
+    function newSubscriptionEmail(link, address) {
+        if (!accounts.some(a => a.address === address)) {
+            notify(qsTr("This account is no longer available."))
+            return
+        }
+        const fields = mailtoFields(link)
+        fields.sender = address
+        open("new", -1, fields.to, fields, "", "subscriptions")
+    }
     // The parts of a mailto: link: { to, cc, bcc, subject, body }. The link is the sender's
     // text: an escape that does not decode stays as it is written, and nothing throws.
     function mailtoFields(link) {
@@ -2148,6 +2157,10 @@ Item {
             const moving = flow.awaiting.moveFrom
             const selection = flow.awaiting.selection ?? ""
             flow.awaiting = null
+            if (link?.sender && !flow.accounts.some(a => a.address === link.sender)) {
+                flow.notify(qsTr("This account is no longer available."))
+                return
+            }
             if (moving) {
                 if (flow.replyState?.draftId === moving.draftId) flow.moveReply(flow.moved(flow.replyFields(false), s), moving)
                 return
@@ -2155,7 +2168,7 @@ Item {
             // A reply sends from the thread's Account (in `s`); a forward from the open thread's
             // Account; a new message from the address used last. A reply or a forward is from the
             // address the original was sent to (`s.from`) when it is of that Account.
-            const from = s.kind === "new" ? flow.senderAt(settings.lastFrom) ?? flow.accountAt(settings.lastFrom)
+            const from = s.kind === "new" ? flow.senderAt(link?.sender ?? settings.lastFrom) ?? flow.accountAt(link?.sender ?? settings.lastFrom)
                 : flow.accountAt(flow.threadAccount)
             const accountId = s.account >= 0 ? s.account : from ? (from.account ?? from.id) : -1
             const original = flow.senders.find(x => x.account === accountId && flow.sameAddress(x.address, s.from))

@@ -11,6 +11,7 @@ mod contacts;
 mod files;
 mod search;
 mod store;
+mod subscriptions;
 mod threading;
 
 use hyperbox_core::contract::model::{

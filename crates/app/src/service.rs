@@ -773,6 +773,14 @@ impl Service {
         all
     }
 
+    /// Subscription results stay in the current mail profile; demos never write a cache.
+    pub(crate) fn subscription_profile(&self) -> Option<&'static Path> {
+        match MODE.get()? {
+            Mode::Real { data, .. } if !self.is_demo() => Some(data),
+            _ => None,
+        }
+    }
+
     /// Avatar data follows the current mail profile, including when it opens offline.
     pub(crate) fn avatar_profile(&self) -> Option<(&'static Path, bool)> {
         match MODE.get()? {

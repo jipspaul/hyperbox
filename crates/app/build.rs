@@ -119,6 +119,7 @@ fn main() {
                     "qml/SettingsView.qml",
                     "qml/SettingsPages.qml",
                     "qml/SettingsSections.qml",
+                    "qml/SubscriptionsPage.qml",
                     "qml/SnippetSettings.qml",
                     "qml/AccountIconPicker.qml",
                     "qml/AccountPage.qml",
@@ -189,6 +190,7 @@ fn main() {
             .files([
                 "src/account_setup.rs",
                 "src/agent_settings.rs",
+                "src/subscriptions.rs",
                 "src/analytics.rs",
                 "src/ai_backends.rs",
                 "src/booking.rs",

@@ -23,12 +23,14 @@ mod flowed;
 mod imip;
 mod parse;
 mod snippet;
+mod subscriptions;
 
 pub use automated::{automated, automated_header, list_post};
 pub use build::{build, is_address};
 pub use imip::{Authentication, Invitation, authentication, invitation};
 pub use parse::{ContentPart, content_parts, parse, parse_draft, part};
 pub use snippet::{decode_entities, snippet};
+pub use subscriptions::{SubscriptionHeaders, subscription_headers};
 
 /// The text of an HTML body, with its line breaks: the plain-text part of a reply or forward of
 /// an HTML-only Message.

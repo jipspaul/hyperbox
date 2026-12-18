@@ -975,6 +975,7 @@ Window {
                 // "Back to your reply": the reply is still open, with Share times.
                 onBookingBackToReply: window.onMail(() => shell.item?.compose.shareBookingTimes("settings"))
                 onBookingCompose: text => window.onMail(() => shell.item?.compose.newMessageWithText(text))
+                onSubscriptionEmail: (link, address) => window.onMail(() => shell.item?.compose.newSubscriptionEmail(link, address))
                 onBookingShareTimes: window.onMail(() => shell.item?.compose.shareBookingTimes("settings"))
                 themeState: appTheme
                 onThemeEditRequested: (entry, copy) => window.editTheme(entry, copy)

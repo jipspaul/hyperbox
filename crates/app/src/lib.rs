@@ -36,6 +36,7 @@ pub mod migrate;
 mod notifications;
 mod outbox;
 pub mod page_heights;
+mod subscriptions;
 
 pub use notifications::{notify_once, send_test_notification};
 pub mod plain;
