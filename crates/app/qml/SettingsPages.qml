@@ -150,6 +150,7 @@ Item {
     readonly property alias snippetSettings: snippetSettings
     readonly property var sectionPages: [generalPage, appearancePage, accountsPage, notificationsPage, privacyPage, subscriptionsPage, bookingPage, aiPage, advancedPage, aboutPage]
     signal subscriptionEmail(string link, string address)
+    signal subscriptionMail(real account, string sender)
 
     // An account was added from Settings, with the calendars it connected.
     signal added(string name, var calendars)
@@ -1277,6 +1278,7 @@ Item {
         back: root.narrow ? qsTr("Settings") : ""
         onBackClicked: root.showList()
         onEmailRequested: (link, address) => root.subscriptionEmail(link, address)
+        onMailRequested: (account, sender) => root.subscriptionMail(account, sender)
     }
 
     Section {

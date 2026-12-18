@@ -976,6 +976,7 @@ Window {
                 onBookingBackToReply: window.onMail(() => shell.item?.compose.shareBookingTimes("settings"))
                 onBookingCompose: text => window.onMail(() => shell.item?.compose.newMessageWithText(text))
                 onSubscriptionEmail: (link, address) => window.onMail(() => shell.item?.compose.newSubscriptionEmail(link, address))
+                onSubscriptionMail: (account, sender) => window.onMail(() => shell.item?.showSubscriptionMail(account, sender))
                 onBookingShareTimes: window.onMail(() => shell.item?.compose.shareBookingTimes("settings"))
                 themeState: appTheme
                 onThemeEditRequested: (entry, copy) => window.editTheme(entry, copy)

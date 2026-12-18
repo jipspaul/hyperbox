@@ -37,7 +37,8 @@ Item {
     readonly property var views: JSON.parse(stored.views || "{}")
     readonly property var view: views[key] ?? { group: "none", only: [] }
     readonly property string group: view.group === "account" && oneAccount ? "none" : view.group
-    readonly property var only: view.only ?? []
+    property bool suspendFilters: false
+    readonly property var only: suspendFilters ? [] : (view.only ?? [])
     readonly property bool filtering: only.length > 0
     readonly property bool modified: group !== "none" || filtering
     readonly property bool opened: popover.opened
@@ -73,16 +74,20 @@ Item {
     function setFilter(name, on) {
         pane.filterMotion = true
         settle.restart()
-        save({ only: on ? only.concat([name]).filter((n, i, a) => a.indexOf(n) === i) : only.filter(n => n !== name) })
+        const next = on ? only.concat([name]).filter((n, i, a) => a.indexOf(n) === i) : only.filter(n => n !== name)
+        suspendFilters = false
+        save({ only: next })
     }
     function showAll() {
         pane.filterMotion = true
         settle.restart()
+        suspendFilters = false
         save({ only: [] })
     }
     function reset() {
         pane.filterMotion = true
         settle.restart()
+        suspendFilters = false
         save({ group: "none", only: [] })
     }
     function toggle(keyboard = false) {

@@ -53,6 +53,7 @@ AppFrame {
 
     signal closed()
     signal subscriptionEmail(string link, string address)
+    signal subscriptionMail(real account, string sender)
     signal themeEditRequested(var entry, bool copy)
     // The signature window for one address (artboard Signatures).
     signal signatureWindowRequested(real account, int tone, string address, string name)
@@ -149,6 +150,7 @@ AppFrame {
         onBookingClosed: root.closed()
         onBookingCompose: text => root.bookingCompose(text)
         onSubscriptionEmail: (link, address) => root.subscriptionEmail(link, address)
+        onSubscriptionMail: (account, sender) => root.subscriptionMail(account, sender)
         onBookingShareTimes: root.bookingShareTimes()
     }
 }

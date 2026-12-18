@@ -12,6 +12,9 @@ Item {
     property int opened: 0
     property int drafts: 0
     property string draftAddress: ""
+    property real mailAccount: -1
+    property string mailSender: ""
+    TestEvent { id: input }
     InlineReply { id: inline; visible: false }
     Toast { id: notice; parent: test }
     ComposeFlow {
@@ -44,8 +47,18 @@ Item {
             test.draftAddress = address
             test.check(link.startsWith("mailto:"), "email action uses a mailto")
         }
+        onMailRequested: (account, sender) => { test.mailAccount = account; test.mailSender = sender }
     }
     function check(ok, text) { if (!ok) console.error("FAIL: " + text) }
+    function find(item, name) {
+        if (!item || !item.visible) return null
+        if (item.objectName === name) return item
+        for (const child of item.children) {
+            const result = find(child, name)
+            if (result) return result
+        }
+        return null
+    }
     StepDriver {
         id: driver
         timeout: 10000
@@ -120,7 +133,13 @@ Item {
             { what: "filter empty", until: () => page.filtered.length === 0,
               then: () => page.search.text = "news" },
             { what: "list found", until: () => page.filtered.length === 1,
-              then: () => page.askAction(page.filtered[0], true) },
+              then: () => {
+                  const button = find(page, "subscriptionViewMail")
+                  test.check(button !== null, "view mail is available even without saved mail")
+                  if (button) input.mouseClick(button, button.width / 2, button.height / 2, Qt.LeftButton, Qt.NoModifier, -1)
+                  test.check(test.mailAccount === page.accounts[0].id && test.mailSender === "news@example.org", "view mail sends the account and sender")
+                  page.askAction(page.filtered[0], true)
+              } },
             { what: "website confirmation", until: () => page.actionDialog.opened,
               then: () => {
                   test.check(test.opened === 0, "website waits for consent")

@@ -413,6 +413,25 @@ AppFrame {
         list.search.chips = ['from:"' + address.replace(/"/g, "") + '"']
         list.search.input.forceActiveFocus()
     }
+    property string subscriptionQuery: ""
+    function showSubscriptionMail(account, sender) {
+        if (!accounts.some(a => a.id === account)) {
+            compose.showToast({ message: qsTr("This account is no longer available.") })
+            return false
+        }
+        if (!sender || /["\s\x00-\x1f\x7f]/.test(sender)) {
+            compose.showToast({ message: qsTr("This sender cannot be searched.") })
+            return false
+        }
+        go(account, "inbox", "")
+        applySearch()
+        searchSender(sender)
+        subscriptionQuery = query
+        listOptions.suspendFilters = true
+        applySearch()
+        showPage(1)
+        return true
+    }
 
     ReaderActions {
         id: actions
@@ -1647,6 +1666,10 @@ AppFrame {
     function applySearch() { mailSearch.applySearch() }
     onQueryChanged: {
         pendingThread = -1
+        if (subscriptionQuery && query !== subscriptionQuery) {
+            subscriptionQuery = ""
+            listOptions.suspendFilters = false
+        }
         if (compact) navigation.next = []
     }
     readonly property alias searchState: mailSearch.searchState

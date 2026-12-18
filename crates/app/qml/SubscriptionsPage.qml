@@ -26,6 +26,7 @@ SettingsPage {
     readonly property alias accountFilter: accountFilter
     readonly property alias mailFilter: mailFilter
     signal emailRequested(string link, string address)
+    signal mailRequested(real account, string sender)
 
     function savedMail(row) {
         if (mailState.counts === null) return null
@@ -102,7 +103,7 @@ SettingsPage {
 
     SettingGroup {
         title: qsTr("Remembered lists · %1").arg(root.rows.length)
-        subtitle: qsTr("Deleting mail does not remove a remembered list or unsubscribe you. Mail counts are by sender and account, excluding Trash; several lists can share a sender.")
+        subtitle: qsTr("Deleting mail does not remove a remembered list or unsubscribe you. Mail counts and View mail use the sender and account; several lists can share a sender. Counts exclude Trash.")
         SearchField {
             id: search
             objectName: "subscriptionSearch"
@@ -215,6 +216,16 @@ SettingsPage {
                         text: qsTr("Prepare email…")
                         Accessible.name: qsTr("Prepare unsubscribe email for %1").arg(card.modelData.identity)
                         onClicked: root.askAction(card.modelData, false)
+                    }
+                }
+                SettingRow {
+                    title: qsTr("Mail from this sender")
+                    description: qsTr("Search this account. Other lists from the same sender may appear.")
+                    Button {
+                        objectName: "subscriptionViewMail"
+                        text: qsTr("View mail")
+                        Accessible.name: qsTr("View mail from %1").arg(card.modelData.identity)
+                        onClicked: root.mailRequested(card.modelData.account, card.modelData.sender)
                     }
                 }
                 SettingRow {
